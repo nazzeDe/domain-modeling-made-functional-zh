@@ -58,7 +58,8 @@ def main() -> int:
     # 3) 图片
     src_imgs = {p.relative_to(SRC).as_posix() for p in (SRC / "images").rglob("*") if p.is_file()}
     book_imgs = {p.relative_to(BOOK).as_posix() for p in (BOOK / "images").rglob("*") if p.is_file()}
-    check(len(src_imgs) == 126, "src/images 图片数", str(len(src_imgs)))
+    # 126 张 pymupdf4llm 导出图 + 1 张手工补的 ch13 矢量图（assets/images）
+    check(len(src_imgs) == 127, "src/images 图片数", str(len(src_imgs)))
     check(src_imgs == book_imgs, "book/images 与 src/images 一致", f"{len(book_imgs)} 张")
 
     # 4) 索引无页码

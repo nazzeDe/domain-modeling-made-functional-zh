@@ -18,6 +18,9 @@ PROJECT = Path(__file__).resolve().parents[1]
 SOURCE_DIR = PROJECT.parent / "book_source_temp"
 SOURCE = SOURCE_DIR / "output.md"
 IMAGES = SOURCE_DIR / "images"
+# 手工补的插图：PDF 里是纯矢量，pymupdf4llm 没导出。book_source_temp 只读、
+# src/images 每次重建，所以放项目内 assets/，构建时并进 src/images。
+ASSETS = PROJECT / "assets" / "images"
 SRC = PROJECT / "src"
 REPORT = PROJECT / "scripts" / "page_refs.txt"
 
@@ -257,8 +260,15 @@ STRIKE_OPS: dict[str, list[tuple[str, str | None]]] = {
         ("~~底层~~ ~~<mark>操作</mark>~~", None),  # PNG -0166-02
     ],
     "ch13.md": [
-        # 这一页是矢量图、没有导出 PNG，所以只把被横线切断的词拼回去，不新增说法
-        ("~~变~~ 换后的工作流", "变换后的工作流；营业时间限定的工作流函数；变换器函数"),
+        # 这一页的图是纯矢量、没导出 PNG（见 assets/images），碎片行直接换成这张图 +
+        # 一句说明；说明只复述上下文已有的关系，不新增说法。
+        (
+            "~~变~~ 换后的工作流",
+            "![工作流函数 → 营业时间限定的变换器 → 变换后的工作流函数]"
+            "(images/ch13-transformer-diagram.png)\n\n"
+            "营业时间限定的变换器把工作流函数包装成变换后的工作流函数，"
+            "非营业时间调用会报错。",
+        ),
     ],
 }
 
@@ -273,6 +283,7 @@ def strip_strike_debris(
         if line.lstrip().startswith("```"):
             in_code = not in_code
         drop = False
+        extra: list[str] = []
         if not in_code:
             for i, (sig, repl) in enumerate(pending):
                 if sig in line:
@@ -281,7 +292,9 @@ def strip_strike_debris(
                         drop = True
                         stats["drop"] += 1
                     else:
-                        line = repl
+                        parts = repl.split("\n")
+                        line = parts[0]
+                        extra = parts[1:]
                         stats["replace"] += 1
                     break
             else:
@@ -290,6 +303,7 @@ def strip_strike_debris(
                     stats["marker"] += 1
         if not drop:
             out.append(line)
+            out.extend(extra)
     if pending:
         raise SystemExit(f"{fname}: 删除线碎片签名没匹配到，源文件变了？{pending!r}")
     return out
@@ -640,6 +654,9 @@ def main() -> int:
     if (SRC / "images").exists():
         shutil.rmtree(SRC / "images")
     shutil.copytree(IMAGES, SRC / "images")
+    if ASSETS.is_dir():
+        for extra_img in sorted(ASSETS.glob("*.png")):
+            shutil.copy2(extra_img, SRC / "images" / extra_img.name)
 
     # SUMMARY.md
     summary = ["# Summary", "", "[封面](cover.md)", "[前言](foreword.md)", ""]

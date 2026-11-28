@@ -270,30 +270,33 @@ def main() -> int:
     check(not thin, "没有被切断的代码清单（薄夹层断块 0 处）", "; ".join(thin[:4]))
 
 
-    # 22) 被 PDF 拍成列表项的清单已收回围栏：每处清单的代码首行必须在 <pre> 内、
-    #     不能出现在 <li> 内（阈值 0；判定按 split_mdbook 的同一张复原表，避免第二份逻辑）。
-    from split_mdbook import LISTING_RESTORES  # noqa: E402
+    # 22) 渲染结果里不允许出现"代码被排成列表项"：<li> 内 >=3 个 <code> 且纯文本以
+    #     `|` / `let ` / `//` / `type ` / `match ` / `[<` / `{` 开头。
+    #     阈值 0；白名单只放"核对 PDF 后确认原书确实是项目符号列表"的项（目前为空：
+    #     17 处逐一核对 印刷页 119/202/218/240/265/267/285 后，全部是代码清单）。
+    CODE_IN_LIST_WHITELIST: list[tuple[str, str]] = []
+    CODE_IN_LIST_PREFIXES = ("|", "let ", "//", "type ", "match ", "[<", "{")
 
-    def pre_blocks(h: str) -> list[str]:
-        return re.findall(r"<pre><code[^>]*>(.*?)</code></pre>", h, re.S)
-
-    def lis(h: str) -> list[str]:
+    def li_blocks(h: str) -> list[str]:
         return re.findall(r"<li>(.*?)</li>", h, re.S)
 
-    stray: list[str] = []
-    for rule in LISTING_RESTORES:
-        want = unescape_html(rule["check"]).strip()
-        book_html = BOOK / rule["file"].replace(".md", ".html")
-        if not book_html.exists():
-            stray.append(f"{rule['file']}: 缺少 {book_html.name}")
+    code_in_list: list[str] = []
+    for html_path in sorted(BOOK.glob("*.html")):
+        if html_path.name == "print.html":
             continue
-        h = book_html.read_text(encoding="utf-8")
-        in_pre = sum(1 for b in pre_blocks(h) if want in unescape_html(re.sub(r"<[^>]+>", "", b)))
-        in_li = sum(1 for b in lis(h) if want in unescape_html(re.sub(r"<[^>]+>", "", b)))
-        if in_pre == 0 or in_li:
-            stray.append(f"{rule['file']}: pre={in_pre} li={in_li} ← {want[:36]}")
-    check(not stray, "被拍成列表项的清单已收回围栏（9 处锚点在 <pre>，<li> 内 0 处）",
-          "; ".join(stray[:3]))
+        h = html_path.read_text(encoding="utf-8")
+        for li in li_blocks(h):
+            if li.count("<code") < 3:
+                continue
+            text = unescape_html(re.sub(r"<[^>]+>", "", li)).strip()
+            if not text.startswith(CODE_IN_LIST_PREFIXES):
+                continue
+            if any(html_path.name == f and text.startswith(prefix)
+                   for f, prefix in CODE_IN_LIST_WHITELIST):
+                continue
+            code_in_list.append(f"{html_path.name}: {text[:48]}")
+    check(not code_in_list, "渲染结果里没有把代码排成列表项的地方（<li> 内 ≥3 段代码 0 处）",
+          "; ".join(code_in_list[:3]))
 
     print()
     if fails:

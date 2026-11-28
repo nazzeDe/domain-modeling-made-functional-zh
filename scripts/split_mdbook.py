@@ -423,6 +423,222 @@ let (|UsLocalState|UsRemoteState|International|) address =
 ```
 """,
     ),
+    # ---- 第七轮：剩余 17 个被拍成列表项的清单（同一病因，PDF 印刷页：119/202/218/240/265/267/285）----
+    dict(
+        file="ch06.md",
+        first="`type` `CustomerEmail =`",
+        last="- `| Verified` **`of`** `EmailAddress`",
+        close_fence=False,
+        check="| Verified of EmailAddress",
+        body="""
+```fsharp
+type CustomerEmail =
+  | Unverified of EmailAddress
+  | Verified of EmailAddress
+```
+""",
+    ),
+    dict(
+        file="ch06.md",
+        # 上一个规则吃掉第一处后，这里自动命中第二处
+        first="`type` `CustomerEmail =`",
+        last="- `| Verified` **`of`** `VerifiedEmailAddress` "
+             "_`// different from normal EmailAddress`_",
+        close_fence=False,
+        check="VerifiedEmailAddress",
+        body="""
+```fsharp
+type CustomerEmail =
+  | Unverified of EmailAddress
+  | Verified of VerifiedEmailAddress  // different from normal EmailAddress
+```
+""",
+    ),
+    dict(
+        file="ch10.md",
+        first="- **`let`** `validateOrder unvalidatedOrder =`",
+        last="- **`let`** `shippingAddress = ... create` **`and`** "
+             "`validate shippingAddress...` _`// etc`_",
+        close_fence=False,
+        check="(or throw exception)",
+        body="""
+```fsharp
+let validateOrder unvalidatedOrder =
+  let orderId = ... create order id (or throw exception)
+  let customerInfo = ... create info (or throw exception)
+  let shippingAddress = ... create and validate shippingAddress...
+  // etc
+```
+""",
+    ),
+    dict(
+        file="ch10.md",
+        first="- **`let`** `placeOrder unvalidatedOrder = result {` **`let`** "
+              "`! validatedOrder = validateOrder unvalidatedOrder` **`let`** "
+              "`! pricedOrder = priceOrder validatedOrder`",
+        last="}",
+        close_fence=True,
+        check="let! pricedOrder = priceOrder validatedOrder",
+        body="""
+```fsharp
+let placeOrder unvalidatedOrder = result {
+  let! validatedOrder = validateOrder unvalidatedOrder
+  let! pricedOrder = priceOrder validatedOrder
+  ...
+  return ...
+  }
+```
+""",
+    ),
+    dict(
+        file="ch11.md",
+        # 整份清单被压成一行列表项，替换这一行即可
+        single=True,
+        first="- **`let`** `nameDtoFromDomain (name:Name) :NameDto =` **`let`** "
+              "`first = name.First |> String50.value` **`let`** "
+              "`last = name.Last |> String50.value {First=first; Last=last}`",
+        close_fence=False,
+        check="nameDtoFromDomain (name:Name) :NameDto =",
+        body="""
+```fsharp
+let nameDtoFromDomain (name:Name) :NameDto =
+    let first = name.First |> String50.value
+    let last = name.Last |> String50.value
+    {First=first; Last=last}
+```
+""",
+    ),
+    dict(
+        file="ch12.md",
+        first="- **`let`** `convertSingleDbRecord tableName idValue records toDomain =` "
+              "**`match`** `records` **`with`**",
+        last="- **`let`** `msg = sprintf` _`\"Multiple records found. Table=%s Id=%A\"`_ "
+             "`tableName idValue raise (DatabaseError msg)`",
+        close_fence=False,
+        check="| [dbRecord] ->",
+        body="""
+```fsharp
+let convertSingleDbRecord tableName idValue records toDomain =
+  match records with
+  // none found
+  | [] ->
+    let msg = sprintf "Not found. Table=%s Id=%A" tableName idValue
+    Error msg // return a Result
+  // exactly one found
+  | [dbRecord] ->
+    dbRecord
+    |> toDomain
+    |> Ok // return a Result
+  // more than one found?
+  | _ ->
+    let msg = sprintf "Multiple records found. Table=%s Id=%A" tableName idValue
+    raise (DatabaseError msg)
+```
+""",
+    ),
+    dict(
+        file="ch12.md",
+        first="- **`let`** `readOneCustomer (productionConnection:SqlConnection) "
+              "(CustomerId customerId) =` **`use`** `cmd =` **`new`** "
+              "`ReadOneCustomer(productionConnection)` **`let`** "
+              "`tableName =` _`\"Customer\"`_",
+        last="convertSingleDbRecord tableName customerId records toDomain",
+        close_fence=True,
+        check="convertSingleDbRecord tableName customerId records toDomain",
+        body="""
+```fsharp
+let readOneCustomer (productionConnection:SqlConnection) (CustomerId customerId) =
+  use cmd = new ReadOneCustomer(productionConnection)
+  let tableName = "Customer"
+  let records = cmd.Execute(customerId = customerId) |> Seq.toList
+  convertSingleDbRecord tableName customerId records toDomain
+```
+""",
+    ),
+    dict(
+        file="ch12.md",
+        first="- **`let`** `readOneContact (productionConnection:SqlConnection) "
+              "(ContactId contactId) =` **`use`** `cmd =` **`new`** "
+              "`ReadOneContact(productionConnection)` **`let`** "
+              "`tableName =` _`\"ContactInfo\"`_",
+        last="convertSingleDbRecord tableName contactId records toDomain",
+        close_fence=True,
+        check="convertSingleDbRecord tableName contactId records toDomain",
+        body="""
+```fsharp
+let readOneContact (productionConnection:SqlConnection) (ContactId contactId) =
+  use cmd = new ReadOneContact(productionConnection)
+  let tableName = "ContactInfo"
+  let records = cmd.Execute(contactId = contactId) |> Seq.toList
+  convertSingleDbRecord tableName contactId records toDomain
+```
+""",
+    ),
+    dict(
+        file="ch13.md",
+        first="`type` `PlaceOrderEvent =`",
+        last="- `| AcknowledgmentSent` **`of`** `OrderAcknowledgmentSent`",
+        close_fence=False,
+        check="| AcknowledgmentSent of OrderAcknowledgmentSent",
+        body="""
+```fsharp
+type PlaceOrderEvent =
+  | ShippableOrderPlaced of ShippableOrderPlaced
+  | BillableOrderPlaced of BillableOrderPlaced
+  | AcknowledgmentSent of OrderAcknowledgmentSent
+```
+""",
+    ),
+    # 顺手修：这一块在 PDF 里是正常缩进的清单，导出时丢掉了所有缩进、并把
+    # `readOneCustomer ... =` 与 `// create the command ...` / `use cmd = ...` 拼成一行。
+    # 该块本身已在 ```fsharp 围栏内，所以 body 不带围栏。
+    dict(
+        file="ch12.md",
+        first="type DbReadError =",
+        last="raise (DatabaseError msg)",
+        close_fence=False,
+        check="| MissingRecord of string",
+        body="""
+type DbReadError =
+  | InvalidRecord of string
+  | MissingRecord of string
+
+let readOneCustomer (productionConnection:SqlConnection) (CustomerId customerId) =
+  // create the command by instantiating the type we defined earlier
+  use cmd = new ReadOneCustomer(productionConnection)
+  // execute the command
+  let records = cmd.Execute(customerId = customerId) |> Seq.toList
+  // handle the possible cases
+  match records with
+  // none found
+  | [] ->
+    let msg = sprintf "Not found. CustomerId=%A" customerId
+    Error (MissingRecord msg) // return a Result
+  // exactly one found
+  | [dbCustomer] ->
+    dbCustomer
+    |> toDomain
+    |> Result.mapError InvalidRecord
+  // more than one found?
+  | _ ->
+    let msg = sprintf "Multiple records found for CustomerId=%A" customerId
+    raise (DatabaseError msg)
+""",
+    ),
+    # 顺手修：同一页（PDF p218）上 priceOrder 的 4 行清单被压成一行，还断成 `let !`。
+    dict(
+        file="ch10.md",
+        single=True,
+        first="let priceOrder input = result { let ! pricedOrder = ... return pricedOrder }",
+        close_fence=False,
+        check="let! pricedOrder = ...",
+        body="""
+let priceOrder input = result {
+  let! pricedOrder = ...
+  return pricedOrder
+  }
+""",
+    ),
 ]
 
 
@@ -435,6 +651,8 @@ def _find_listing_span(lines: list[str], rule: dict) -> tuple[int, int]:
             f"[restore] {rule['file']}: 找不到清单起点（第 {nth + 1} 次出现）：{first}"
         )
     start = hits[nth]
+    if rule.get("single"):
+        return start, start
     end = None
     for j in range(start + 1, len(lines)):
         if lines[j].strip() == rule["last"]:

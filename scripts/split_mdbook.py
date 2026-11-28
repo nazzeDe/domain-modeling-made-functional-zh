@@ -83,6 +83,148 @@ def add_fence_langs(lines: list[str]) -> tuple[list[str], dict[str, int]]:
     return out, stats
 
 
+# ---------------------------------------------------------------------------
+# PDF 跨页会把一个代码清单切成两个围栏块，中间夹一行碎片（例如 `` `else` ``）。
+# 这里把「薄夹层」的两块合回一个围栏：中间只隔 1–2 行、且那几行看起来是代码
+# 碎片时才算，正文段落/脚注定义/图片行/索引条目一律不碰。
+# check_book.py 直接复用 find_thin_split_listings()，两边不写两套判断。
+# ---------------------------------------------------------------------------
+
+FENCE_OPEN = re.compile(r"^```(\S*)\s*$")
+FRAGMENT_BANNED = ("。", "！", "？", "：")
+FRAGMENT_CJK = re.compile(r"[\u4e00-\u9fff]")
+LIST_ITEM = re.compile(r"^(?:[-*+]\s|\d+\.\s)")
+
+
+def _as_code_fragment(line: str) -> str | None:
+    """像被切断的代码碎片就返回该放回代码里的文本，否则 None。"""
+    s = line.strip()
+    if not s or len(s) >= 60:
+        return None
+    if any(ch in s for ch in FRAGMENT_BANNED):
+        return None
+    if s.startswith(("#", "![", "[^", ">", "|")) or LIST_ITEM.match(s):
+        return None
+    if s.count("|") >= 2 and s.startswith("|"):
+        return None  # 表格行
+    wrapped = re.fullmatch(r"`([^`\n]+)`", s)
+    if wrapped:
+        return wrapped.group(1)
+    if "`" in s or FRAGMENT_CJK.search(s):
+        return None  # 中文短句是正文，不是代码
+    return s
+
+
+def _fence_blocks(lines: list[str]) -> list[tuple[int, int, str]]:
+    """(开围栏行, 闭围栏行, 语言)，0-based，只认顶层围栏。"""
+    blocks: list[tuple[int, int, str]] = []
+    i, n = 0, len(lines)
+    while i < n:
+        if lines[i].lstrip().startswith("```"):
+            m = FENCE_OPEN.match(lines[i].strip())
+            lang = m.group(1) if m else ""
+            j = i + 1
+            while j < n and not lines[j].lstrip().startswith("```"):
+                j += 1
+            if j >= n:
+                break
+            blocks.append((i, j, lang))
+            i = j + 1
+        else:
+            i += 1
+    return blocks
+
+
+def find_thin_split_listings(lines: list[str]) -> list[dict]:
+    """列出被切成两块、只隔 1–2 行代码碎片的清单（0-based 下标）。"""
+    blocks = _fence_blocks(lines)
+    found: list[dict] = []
+    for (a_open, a_close, a_lang), (b_open, b_close, b_lang) in zip(blocks, blocks[1:]):
+        gap = lines[a_close + 1 : b_open]
+        nonblank = [ln for ln in gap if ln.strip()]
+        if not nonblank or len(nonblank) > 2:
+            continue
+        frags = [_as_code_fragment(ln) for ln in nonblank]
+        if any(f is None for f in frags):
+            continue
+        found.append(
+            {
+                "a_open": a_open,
+                "a_close": a_close,
+                "b_open": b_open,
+                "b_close": b_close,
+                "gap": nonblank,
+                "frags": frags,
+                "lang": a_lang or b_lang,
+            }
+        )
+    return found
+
+
+def rejoin_split_listings(
+    body: list[str], fname: str, stats: dict[str, int]
+) -> list[str]:
+    """把被 PDF 分页切开的清单合回一个围栏块；语言取先出现/非空的那个。"""
+    lines = list(body)
+    # 从左到右一次合一块、合完重新扫描：连续三块（A|B|C）被同一段薄夹层连在
+    # 一起时，按原始下标一次性合并会算错位置、吃掉围栏。
+    while True:
+        hits = find_thin_split_listings(lines)
+        if not hits:
+            break
+        hit = hits[0]
+        a_open, a_close = hit["a_open"], hit["a_close"]
+        b_open, b_close = hit["b_open"], hit["b_close"]
+        merged = (
+            lines[:a_close]
+            + list(hit["frags"])
+            + lines[b_open + 1 : b_close]
+            + ["```"]
+            + lines[b_close + 1 :]
+        )
+        if hit["lang"]:
+            merged[a_open] = "```" + hit["lang"]
+        lines = merged
+        stats[fname] = stats.get(fname, 0) + 1
+        stats["total"] = stats.get("total", 0) + 1
+    return lines
+
+
+BAR_AT_COL0 = re.compile(r"^\|")
+MATCH_WITH = re.compile(r"\bmatch\b.*\bwith\b")
+
+
+def fix_fsharp_bar_indent(
+    body: list[str], fname: str, stats: dict[str, int]
+) -> list[str]:
+    """fsharp 围栏里顶格的 | 分支，缩到最近一条 match … with 的缩进。"""
+    out: list[str] = []
+    inside = False
+    lang = ""
+    match_indent: int | None = None
+    for line in body:
+        if line.lstrip().startswith("```"):
+            inside = not inside
+            lang = line.strip()[3:].strip() if inside else ""
+            match_indent = None
+            out.append(line)
+            continue
+        if inside and lang.startswith("fsharp"):
+            stripped = line.strip()
+            if BAR_AT_COL0.match(line) and match_indent is not None:
+                out.append(" " * match_indent + line)
+                stats[fname] = stats.get(fname, 0) + 1
+                stats["total"] = stats.get("total", 0) + 1
+                continue
+            if stripped and not stripped.startswith("|"):
+                if MATCH_WITH.search(stripped):
+                    match_indent = len(line) - len(line.lstrip())
+                elif not line.startswith((" ", "\t")):
+                    match_indent = None
+        out.append(line)
+    return out
+
+
 # 正文里 <int>/<T>/<kg> 这类伪泛型会被 Markdown 当成 HTML 内联标签，
 # pulldown-cmark 自动补 </int>，原文字符被吞掉（Option<int> 只剩 Option）。
 # 只保留书里真正用到的行内标签，其余一律转义；代码围栏、行内代码不动。
@@ -593,6 +735,8 @@ def main() -> int:
                 "note_badge": 0, "sup_badge": 0, "bare_badge": 0}
     cov_stats = {"def": 0}
     strike_stats = {"drop": 0, "replace": 0, "marker": 0}
+    rejoin_stats: dict[str, int] = {}
+    indent_stats: dict[str, int] = {}
 
     for title, start, end in sections:
         if title == "索引":
@@ -609,6 +753,14 @@ def main() -> int:
             chapter_no = int(re.search(r"第(\d+)章", title).group(1))
             body = fix_page_refs(body, chapter_no, f"ch{chapter_no:02d}.md", page_stats)
         body, stats = add_fence_langs(body)
+        # 分块合并与缩进修复必须早于 escape_outside_fences：
+        # 夹层碎片要按原字符放进代码围栏，不能先被转义成 &lt; 之类。
+        rejoin_name = (
+            f"ch{chapter_no:02d}.md" if chapter_no is not None
+            else ("foreword.md" if title == "前言" else "cover.md")
+        )
+        body = rejoin_split_listings(body, rejoin_name, rejoin_stats)
+        body = fix_fsharp_bar_indent(body, rejoin_name, indent_stats)
         body = escape_outside_fences(body)
         for k in fence_stats:
             fence_stats[k] += stats[k]
@@ -699,6 +851,10 @@ def main() -> int:
         raise SystemExit(f"删除线碎片定点处理命中 {hits} 处，应为 4 处 —— 源文件变了？")
     print(f"strike debris      : drop={strike_stats['drop']} replace={strike_stats['replace']} "
           f"markers-stripped={strike_stats['marker']}")
+    print(f"rejoined listings  : {rejoin_stats.get('total', 0)} "
+          f"{dict(sorted((k, v) for k, v in rejoin_stats.items() if k != 'total'))}")
+    print(f"fsharp bar indent  : {indent_stats.get('total', 0)} "
+          f"{dict(sorted((k, v) for k, v in indent_stats.items() if k != 'total'))}")
     return 0
 
 

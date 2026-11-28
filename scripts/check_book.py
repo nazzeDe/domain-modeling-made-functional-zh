@@ -257,6 +257,18 @@ def main() -> int:
         check(probe.returncode == 0, "hljs 能高亮 fsharp（含 sql 回归）", detail[:140])
 
 
+    # 21) 没有被 PDF 分页切开的代码清单（检测逻辑与生成脚本共用一套）
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from split_mdbook import find_thin_split_listings  # noqa: E402
+
+    thin: list[str] = []
+    for md in sorted(SRC.glob("*.md")):
+        lines = md.read_text(encoding="utf-8").splitlines()
+        for hit in find_thin_split_listings(lines):
+            thin.append(f"{md.name}:{hit['a_close'] + 1} 夹层={hit['gap']}")
+    check(not thin, "没有被切断的代码清单（薄夹层断块 0 处）", "; ".join(thin[:4]))
+
+
     print()
     if fails:
         print(f"{len(fails)} 项未通过")

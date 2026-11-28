@@ -1,12 +1,10 @@
 /* 领域建模：函数式方法 —— mdBook 定制样式（不引入 webfont） */
 
 :root {
-    --content-max-width: 46rem;
+    /* mdBook 的根字号是 62.5%（1rem = 10px），所以这里必须用 px：
+       原先的 46rem 实际只有 460px，正文一行不到 30 字。 */
+    --content-max-width: 800px;
     --mono-font: "Maple Mono NF CN", ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-
-html {
-    font-size: 16px;
 }
 
 body,

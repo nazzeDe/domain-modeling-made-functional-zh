@@ -29,7 +29,7 @@ from split_mdbook import find_thin_split_listings  # noqa: E402
 PROJECT = Path(__file__).resolve().parents[1]
 SRC = PROJECT / "src"
 BOOK = PROJECT / "book"
-EXPECTED = ["cover.md", "foreword.md"] + [f"ch{i:02d}.md" for i in range(1, 14)] + ["index.md"]
+EXPECTED = ["cover.md", "foreword.md"] + [f"ch{i:02d}.md" for i in range(1, 14)]
 
 fails: list[str] = []
 
@@ -111,26 +111,10 @@ def check_images() -> None:
     check(src_imgs == book_imgs, "book/images 与 src/images 一致", f"{len(book_imgs)} 张")
 
 
-def check_index() -> None:
-    index = read_md("index.md")
-    stragglers = [
-        f"{i}: {ln}"
-        for i, ln in enumerate(index.splitlines(), 1)
-        if re.search(r"[，,、]\s*\d", ln) or re.fullmatch(r"\s*\d+([–-]\d+)?\s*", ln)
-    ]
-    check(not stragglers, "索引无残留页码", "; ".join(stragglers[:3]))
-    check(
-        not any(ln.rstrip().endswith(("，", ",")) for ln in index.splitlines()),
-        "索引没有以逗号结尾的行",
-    )
-    check(index.count("\n## ") >= 15, "索引分组保留", str(index.count("\n## ")))
-
-
 def check_links() -> None:
     if not BOOK.is_dir():
         check(False, "book/ 存在")
         return
-    check((BOOK / "index.html").is_file(), "book/index.html 存在")
     check(not list(BOOK.glob("searchindex*.js")), "搜索已关闭（无 searchindex）")
 
     broken: list[str] = []
@@ -284,7 +268,6 @@ def check_code_layout() -> None:
 def main() -> int:
     check_structure()
     check_images()
-    check_index()
     check_links()
     check_markdown()
     check_render()

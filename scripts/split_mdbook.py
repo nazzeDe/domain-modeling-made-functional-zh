@@ -18,7 +18,6 @@ from pathlib import Path
 from book_data import (
     FOOTNOTE_BACKFILL,
     LISTING_RESTORES,
-    OCR_ENTRY_SPLITS,
     PAGE_TO_CHAPTER,
     PHRASE_FIXES,
     SPACED_BADGES,
@@ -36,9 +35,6 @@ ASSETS = PROJECT / "assets" / "images"
 SRC = PROJECT / "src"
 REPORT = PROJECT / "scripts" / "page_refs.txt"
 
-# 页码引用：, 123 / ，123 / 、123 / 123–125 / xi / xi–xii
-PAGE = r"(?:\d+(?:\s*[–—−-]\s*\d+)?|[ivxlcdm]+(?:\s*[–—−-]\s*[ivxlcdm]+)?)"
-PAGE_REF = re.compile(rf"(?:[，,、]\s*(?:{PAGE})(?:\s*[、，,]\s*(?:{PAGE}))*)")
 
 FSHARP = re.compile(r"\|>|\b(?:let|type|match|fun|module|namespace|member)\b")
 JSON_BLOCK = re.compile(r'^\s*[\[{][\s\S]*"[^"\n]+"\s*:\s*[\s\S]*[\]}]\s*$')
@@ -592,67 +588,6 @@ def split_sections(lines: list[str]) -> list[tuple[str, int, int]]:
     return sections
 
 
-def strip_page_refs(text: str) -> list[str]:
-    """删掉索引行里的页码，按原分隔拆成词条列表。"""
-    marked = PAGE_REF.sub("\x00", text).replace("；", "\x00").replace(";", "\x00")
-    chunks = [c.strip(" \t，,、；;：") for c in marked.split("\x00")]
-    out: list[str] = []
-    for c in chunks:
-        if not c or re.fullmatch(r"[\s,，、；;]*", c):
-            continue
-        c = c.replace(", ", "，")  # OCR 留下的英文逗号分隔符
-        out.extend(OCR_ENTRY_SPLITS.get(c, [c]))
-    return out
-
-
-def build_index(lines: list[str], start: int, end: int) -> list[str]:
-    # 索引止于致谢/广告页
-    body = lines[start:end]
-    for i, ln in enumerate(body):
-        if ln.startswith("#### 谢谢"):
-            body = body[:i]
-            break
-    out: list[str] = []
-    group: str | None = None
-    seen: set[str] = set()
-    entries: list[str] = []
-
-    def flush() -> None:
-        nonlocal entries
-        if group is None:
-            return
-        if not entries:
-            return
-        out.append(f"## {group}")
-        out.append("")
-        out.extend(f"- {e}" for e in entries)
-        out.append("")
-        entries = []
-
-    for raw in body:
-        line = raw.rstrip()
-        if line.startswith("## "):
-            flush()
-            heading = PAGE_REF.sub("", line[3:]).strip(" ，,、；;：")
-            if not heading:
-                group = None
-                continue
-            group = heading
-            seen = set()
-            continue
-        if not line.strip():
-            continue
-        if group is None:
-            continue
-        for entry in strip_page_refs(line):
-            if entry in seen:
-                continue
-            seen.add(entry)
-            entries.append(entry)
-    flush()
-    return out
-
-
 STATS = {
     "fence": {"opened": 0, "labelled": 0, "bare": 0},
     "page": {"chapter": 0, "section": 0, "figure": 0, "plain": 0},
@@ -710,7 +645,6 @@ def write_summary(chapters: list[tuple[str, str, str]]) -> None:
         summary += [f"# {part}", ""]
         summary += [f"- [{t}]({f})" for f, t, p in chapters if p == part]
         summary.append("")
-    summary += ["# 索引", "", "[索引](index.md)", ""]
     (SRC / "SUMMARY.md").write_text("\n".join(summary), encoding="utf-8")
 
 
@@ -726,16 +660,14 @@ def write_page_report(chapters: list[tuple[str, str, str]]) -> list[str]:
     return report
 
 
-def print_stats(n_lines: int, n_sections: int, chapters: list, index_lines: list[str], report: list) -> None:
+def print_stats(n_lines: int, n_sections: int, chapters: list, report: list) -> None:
     fence, page, fn = STATS["fence"], STATS["page"], STATS["fn"]
     print(f"source lines       : {n_lines}")
     print(f"h1 sections        : {n_sections}")
-    print(f"chapter files      : {len(chapters)} + cover/foreword/index = {len(chapters) + 3}")
+    print(f"chapter files      : {len(chapters)} + cover/foreword = {len(chapters) + 2}")
     print(f"parts              : {sorted({p for _f, _t, p in chapters if p})}")
     print(f"fences opened      : {fence['opened']} labelled={fence['labelled']} bare={fence['bare']}")
     print(f"images copied      : {len(list((SRC / 'images').iterdir()))}")
-    print(f"index groups/items : {sum(1 for l in index_lines if l.startswith('## '))} / "
-          f"{sum(1 for l in index_lines if l.startswith('- '))}")
     print(f"page refs reported : {len(report)} residual -> {REPORT.relative_to(PROJECT)}")
     print(f"page refs fixed    : {page}")
     print(f"footnotes          : defs={fn['def']} backfill={fn['backfill']} cover=1 "
@@ -756,11 +688,9 @@ def main() -> int:
 
     current_part = ""
     chapters: list[tuple[str, str, str]] = []  # (file, title, part)
-    index_lines: list[str] = []
     for title, start, end in sections:
         if title == "索引":
-            index_lines = build_index(lines, start, end)
-            continue
+            continue  # 索引页不上网：删掉页码后既无链接也无层级，只是废列表
         if re.match(r"第.+部分\s*", title):
             current_part = title
             continue
@@ -782,9 +712,6 @@ def main() -> int:
             body = restore_flattened_listings(body, fname, STATS["restore"])
         (SRC / fname).write_text("\n".join(body).strip() + "\n", encoding="utf-8")
 
-    (SRC / "index.md").write_text(
-        "# 索引\n\n" + "\n".join(index_lines).strip() + "\n", encoding="utf-8"
-    )
     n_rules = sum(map(len, LISTING_RESTORES.values()))
     if STATS["restore"].get("total", 0) != n_rules:
         raise SystemExit(
@@ -796,7 +723,7 @@ def main() -> int:
     copy_images()
     write_summary(chapters)
     report = write_page_report(chapters)
-    print_stats(len(lines), len(sections), chapters, index_lines, report)
+    print_stats(len(lines), len(sections), chapters, report)
     return 0
 
 

@@ -4,3 +4,6 @@
 # 原始 PDF 与抽取中间产物在仓库目录之外，本来就不入库
 .DS_Store
 *.log
+
+# 由 scripts/build_pdf.py 生成的打印版，不入库
+/dist/

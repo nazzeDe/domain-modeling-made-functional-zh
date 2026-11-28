@@ -157,3 +157,185 @@ pre > code.hljs .hljs-strong {
 .content ul li {
     margin: 0.15em 0;
 }
+
+/* ---------- 打印（mdBook 的 print.html → A4 PDF） ---------- */
+
+@media print {
+    @page {
+        size: A4;
+        margin: 17mm 15mm 18mm;
+    }
+
+    html,
+    body {
+        background: #fff;
+        font-size: 10.5pt;
+    }
+
+    #mdbook-sidebar,
+    #mdbook-menu-bar,
+    .nav-wrapper,
+    .nav-chapters,
+    .mobile-nav-chapters,
+    .icon-button,
+    .buttons,
+    .theme-popup {
+        display: none !important;
+    }
+
+    #mdbook-page-wrapper.page-wrapper {
+        padding: 0 !important;
+        transform: none !important;
+    }
+
+    #mdbook-content {
+        max-width: none !important;
+        margin: 0 !important;
+        padding: 0 !important;
+    }
+
+    main {
+        margin: 0 !important;
+        padding: 0 !important;
+    }
+
+    /* 每章另起一页：print.html 自己在章间插了 break-before 的占位 div，
+       这里不能再对 h1 加一次，否则每章前会多出一张空白页。 */
+
+    h1,
+    h2,
+    h3 {
+        break-after: avoid;
+    }
+
+    p,
+    li {
+        orphans: 2;
+        widows: 2;
+    }
+
+    li {
+        break-inside: avoid;
+    }
+
+    /* 代码块：浅底深字，长行折行——打印版最怕横向裁切 */
+    pre {
+        overflow: visible !important;
+        break-inside: avoid;
+        margin: 1em 0;
+    }
+
+    pre > code,
+    pre > code.hljs {
+        background: #f6f8fa !important;
+        border: 1px solid #d0d7de;
+        color: #1f2328 !important;
+        font-size: 8.2pt;
+        line-height: 1.5;
+        overflow: visible !important;
+        white-space: pre-wrap !important;
+        word-break: break-word;
+    }
+
+    pre > code.hljs .hljs-comment,
+    pre > code.hljs .hljs-quote {
+        color: #57606a !important;
+    }
+
+    pre > code.hljs .hljs-keyword,
+    pre > code.hljs .hljs-selector-tag,
+    pre > code.hljs .hljs-doctag,
+    pre > code.hljs .hljs-formula {
+        color: #cf222e !important;
+    }
+
+    pre > code.hljs .hljs-string,
+    pre > code.hljs .hljs-attr,
+    pre > code.hljs .hljs-attribute,
+    pre > code.hljs .hljs-template-tag {
+        color: #0a3069 !important;
+    }
+
+    pre > code.hljs .hljs-number,
+    pre > code.hljs .hljs-literal,
+    pre > code.hljs .hljs-symbol,
+    pre > code.hljs .hljs-bullet,
+    pre > code.hljs .hljs-built_in,
+    pre > code.hljs .hljs-type,
+    pre > code.hljs .hljs-class .hljs-title,
+    pre > code.hljs .hljs-variable,
+    pre > code.hljs .hljs-template-variable,
+    pre > code.hljs .hljs-name,
+    pre > code.hljs .hljs-tag,
+    pre > code.hljs .hljs-selector-id,
+    pre > code.hljs .hljs-selector-class {
+        color: #0550ae !important;
+    }
+
+    pre > code.hljs .hljs-title,
+    pre > code.hljs .hljs-section,
+    pre > code.hljs .hljs-function .hljs-title {
+        color: #8250df !important;
+    }
+
+    pre > code.hljs .hljs-meta,
+    pre > code.hljs .hljs-link {
+        color: #953800 !important;
+    }
+
+    :not(pre) > code {
+        background: #f0f1f3 !important;
+        border: 1px solid #e1e4e8;
+        color: #1f2328;
+    }
+
+    /* 图：不跨页、不超宽；放大用的重复图在未勾选时本来就隐藏 */
+    img {
+        break-inside: avoid;
+        height: auto;
+        max-width: 100% !important;
+    }
+
+    table {
+        border-collapse: collapse;
+        break-inside: avoid;
+        font-size: 9pt;
+        width: 100%;
+    }
+
+    /* 脚注列表整块不拆开，避免某一行脚注孤零零占一页 */
+    ol:has(> li[id^="footnote-"]) {
+        break-inside: avoid;
+    }
+
+    /* 脚注区 */
+    .footnote-definition {
+        border-top: 1px solid #d0d7de;
+        font-size: 9pt;
+        padding-top: 0.4em;
+    }
+
+    .footnote-reference {
+        font-size: 0.78em;
+    }
+
+    a,
+    a:visited {
+        color: #0969da !important;
+        text-decoration: none;
+    }
+
+    /* 标题本身被 mdBook 包在 <a class="header"> 里，别让标题跟着链接变蓝 */
+    main a.header,
+    main a.header:visited,
+    main a.header:hover {
+        color: inherit !important;
+        text-decoration: none;
+    }
+
+    /* 页内回跳的 ↩ 在纸面上没有意义 */
+    .footnote-definition a[href^="#"],
+    li[id^="footnote-"] a[href^="#"] {
+        display: none;
+    }
+}

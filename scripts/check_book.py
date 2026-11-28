@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
@@ -36,6 +38,56 @@ class Refs(HTMLParser):
             if name in {"href", "src"} and value:
                 self.refs.append(value)
 
+
+# mdBook 的高亮是客户端做的（book.js 调 hljs.highlightBlock），静态 HTML 里本来
+# 就没有 hljs span，所以这里直接执行随书的 highlight.js + theme/js 里补的 fsharp
+# 语法，断言真的能产出 hljs-keyword。hljs 换了版本、语法文件没被复制、注入断了，
+# 都会在这里失败，而不是静默回到纯文本。
+HLJS_PROBE = r"""
+const fs = require("fs");
+global.window = global;
+global.document = { addEventListener: function () {}, querySelectorAll: function () { return []; } };
+eval(fs.readFileSync(process.argv[1], "utf8"));
+eval(fs.readFileSync(process.argv[2], "utf8"));
+function run(code, lang) {
+  const v = String(hljs.versionString || "");
+  if (v.startsWith("11") || v.startsWith("12")) {
+    return hljs.highlight(code, { language: lang }).value;
+  }
+  return hljs.highlight(lang, code).value;
+}
+const fsOut = run('let f x = if x > 0 then "pos" else 1', "fsharp");
+if (fsOut.indexOf("hljs-keyword") < 0) {
+  console.error("fsharp output has no hljs-keyword: " + fsOut);
+  process.exit(1);
+}
+const sqlOut = run("select id from orders where id = 1", "sql");
+if (sqlOut.indexOf("hljs-keyword") < 0) {
+  console.error("sql output has no hljs-keyword: " + sqlOut);
+  process.exit(1);
+}
+// mdBook 的 highlight.js 构建只导出 highlightBlock（没有 highlightAll），
+// 我们的注入脚本必须走 highlightBlock；这里用桩 DOM 跑一遍注入脚本本身，
+// 确认它真的会去重高亮 fsharp 代码块（写错 API 名会在这里暴露）。
+if (typeof hljs.highlightBlock !== "function") {
+  console.error("bundle has no hljs.highlightBlock");
+  process.exit(1);
+}
+let handler = null;
+let calls = 0;
+const fakeEl = { className: "language-fsharp" };
+global.document = {
+  addEventListener: function (name, fn) { if (name === "DOMContentLoaded") handler = fn; },
+  querySelectorAll: function () { return [fakeEl]; },
+  createElement: function () { return {}; },
+};
+hljs.highlightBlock = function (el) { if (el === fakeEl) calls += 1; };
+eval(fs.readFileSync(process.argv[2], "utf8"));
+if (!handler) { console.error("injected script registers no DOMContentLoaded handler"); process.exit(1); }
+handler();
+if (calls !== 1) { console.error("injected script did not re-highlight the fsharp block"); process.exit(1); }
+console.log("hljs " + hljs.versionString + ": fsharp-keyword=ok sql-keyword=ok rehighlight=ok");
+"""
 
 def main() -> int:
     # 1) 章节文件
@@ -172,6 +224,38 @@ def main() -> int:
             if n:
                 strike.append(f"{page.name}: <{tag}>x{n}")
     check(not strike, "渲染结果里没有删除线 del/s", "; ".join(strike[:6]))
+
+    # 8) 语法高亮没退化。mdBook 是客户端高亮（book.js 里 hljs.highlightBlock），
+    # 构建产物里任何语言都没有 hljs span，所以这里跑随书的 highlight.js 验证。
+    ch13_html = (BOOK / "ch13.html").read_text(encoding="utf-8", errors="ignore")
+    hljs_assets = sorted(BOOK.glob("highlight-*.js"))
+    fs_assets = sorted(BOOK.glob("theme/js/highlight-fsharp-*.js"))
+    fs_src = PROJECT / "theme/js/highlight-fsharp.js"
+    wired = (
+        bool(hljs_assets)
+        and bool(fs_assets)
+        and fs_assets[0].name in ch13_html
+        and "language-fsharp" in ch13_html
+        and fs_src.is_file()
+        and 'registerLanguage("fsharp"' in fs_src.read_text(encoding="utf-8")
+    )
+    node = shutil.which("node")
+    if not wired:
+        check(False, "hljs 能高亮 fsharp（含 sql 回归）", "语法补丁没接上或 ch13 没有 fsharp 代码块")
+    elif node is None:
+        check(False, "hljs 能高亮 fsharp（含 sql 回归）", "缺少 node，无法执行随书 highlight.js")
+    else:
+        probe = subprocess.run(
+            [node, "-e", HLJS_PROBE, str(hljs_assets[0]), str(fs_assets[0])],
+            capture_output=True, text=True, timeout=120,
+        )
+        if probe.returncode == 0:
+            detail = probe.stdout.strip()
+        else:
+            err = [ln for ln in probe.stderr.strip().splitlines() if ln.strip()]
+            detail = next((ln for ln in err if "Error" in ln), err[0] if err else "node 执行失败")
+        check(probe.returncode == 0, "hljs 能高亮 fsharp（含 sql 回归）", detail[:140])
+
 
     print()
     if fails:

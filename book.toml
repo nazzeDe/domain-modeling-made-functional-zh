@@ -6,6 +6,8 @@ src = "src"
 
 [output.html]
 additional-css = ["theme/book.css"]
+# 补 hljs 的 fsharp 语法（common 构建里没有）；文件自带注册后的 re-highlight
+additional-js = ["theme/js/highlight-fsharp.js"]
 default-theme = "light"
 preferred-dark-theme = "navy"
 

@@ -1,0 +1,15 @@
+[book]
+title = "领域建模：函数式方法"
+authors = ["Scott Wlaschin", "中译"]
+language = "zh-CN"
+src = "src"
+
+[output.html]
+additional-css = ["theme/book.css"]
+default-theme = "light"
+preferred-dark-theme = "navy"
+
+# mdBook 内置 elasticlunr 按空格分词，中文整段成 token，实测搜不到东西，
+# 与其给一个假搜索框，不如关掉。
+[output.html.search]
+enable = false

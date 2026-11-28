@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""验收自查：章节/SUMMARY/图片/索引/链接。构建后运行。
+
+用法：python3 scripts/check_book.py
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+from html.parser import HTMLParser
+from pathlib import Path
+from urllib.parse import unquote
+
+PROJECT = Path(__file__).resolve().parents[1]
+SRC = PROJECT / "src"
+BOOK = PROJECT / "book"
+EXPECTED = ["cover.md", "foreword.md"] + [f"ch{i:02d}.md" for i in range(1, 14)] + ["index.md"]
+
+fails: list[str] = []
+
+
+def check(ok: bool, label: str, detail: str = "") -> None:
+    print(("PASS  " if ok else "FAIL  ") + label + (f"  [{detail}]" if detail else ""))
+    if not ok:
+        fails.append(label)
+
+
+class Refs(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.refs: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        for name, value in attrs:
+            if name in {"href", "src"} and value:
+                self.refs.append(value)
+
+
+def main() -> int:
+    # 1) 章节文件
+    missing = [f for f in EXPECTED if not (SRC / f).is_file()]
+    check(not missing, f"章节文件 {len(EXPECTED)} 个", ", ".join(missing))
+    extra = sorted(p.name for p in SRC.glob("*.md") if p.name not in EXPECTED + ["SUMMARY.md"])
+    check(not extra, "没有多余章节文件", ", ".join(extra))
+
+    # 2) SUMMARY 条目
+    summary = (SRC / "SUMMARY.md").read_text(encoding="utf-8")
+    links = re.findall(r"\]\(([^)]+)\)", summary)
+    check(
+        sorted(links) == sorted(EXPECTED),
+        "SUMMARY 条目与章节文件一致",
+        f"{len(links)} 条",
+    )
+    numbered = re.findall(r"^- \[第\d+章", summary, re.M)
+    check(len(numbered) == 13, "SUMMARY 里 13 章都是编号条目", str(len(numbered)))
+
+    # 3) 图片
+    src_imgs = {p.relative_to(SRC).as_posix() for p in (SRC / "images").rglob("*") if p.is_file()}
+    book_imgs = {p.relative_to(BOOK).as_posix() for p in (BOOK / "images").rglob("*") if p.is_file()}
+    check(len(src_imgs) == 126, "src/images 图片数", str(len(src_imgs)))
+    check(src_imgs == book_imgs, "book/images 与 src/images 一致", f"{len(book_imgs)} 张")
+
+    # 4) 索引无页码
+    index = (SRC / "index.md").read_text(encoding="utf-8")
+    stragglers = [
+        f"{i}: {ln}"
+        for i, ln in enumerate(index.splitlines(), 1)
+        if re.search(r"[，,、]\s*\d", ln) or re.fullmatch(r"\s*\d+([–-]\d+)?\s*", ln)
+    ]
+    check(not stragglers, "索引无残留页码", "; ".join(stragglers[:3]))
+    check(
+        not any(ln.rstrip().endswith(("，", ",")) for ln in index.splitlines()),
+        "索引没有以逗号结尾的行",
+    )
+    check(index.count("\n## ") >= 15, "索引分组保留", str(index.count("\n## ")))
+
+    # 5) book/ 里的相对链接与图片
+    broken: list[str] = []
+    if not BOOK.is_dir():
+        check(False, "book/ 存在")
+    else:
+        check((BOOK / "index.html").is_file(), "book/index.html 存在")
+        check(not list(BOOK.glob("searchindex*.js")), "搜索已关闭（无 searchindex）")
+        for page in BOOK.glob("*.html"):
+            parser = Refs()
+            parser.feed(page.read_text(encoding="utf-8", errors="ignore"))
+            for ref in parser.refs:
+                if ref.startswith(("http://", "https://", "#", "mailto:", "javascript:")):
+                    continue
+                target = (page.parent / unquote(ref.split("#")[0].split("?")[0])).resolve()
+                if ref.split("#")[0] and not target.exists():
+                    broken.append(f"{page.name} -> {ref}")
+    check(not broken, "所有相对链接/图片可解析", "; ".join(sorted(broken)[:5]))
+    leaks = [
+        p.name
+        for p in BOOK.glob("*.html")
+        if re.search(r"\\&lt;|\\&gt;", p.read_text(encoding="utf-8", errors="ignore"))
+    ]
+    check(not leaks, "转义没有留下反斜杠", ", ".join(leaks))
+    ch08 = (BOOK / "ch08.html").read_text(encoding="utf-8")
+    check("Option&lt;int&gt;" in ch08, "ch08 的 Option<int> 未被当标签吞掉")
+
+    # 6) 页码交叉引用已全部改写成章链接
+    page_left = [
+        f"{f}:{i}"
+        for f in EXPECTED
+        for i, ln in enumerate((SRC / f).read_text(encoding="utf-8").splitlines(), 1)
+        if re.search(r"第\s*\d+\s*页(?!面)", ln)
+    ]
+    check(not page_left, "正文没有残留页码", ", ".join(page_left[:5]))
+
+    marks = [
+        f"{f}:{i}"
+        for f in EXPECTED
+        for i, ln in enumerate((SRC / f).read_text(encoding="utf-8").splitlines(), 1)
+        if re.search(r"注\s*\d+\s*[：:]|（注\s*\d+）|<sup>", ln)
+    ]
+    check(not marks, "没有残留的注释标记/裸 sup", ", ".join(marks[:5]))
+
+    # 7) 每章脚注引用集合 == 定义集合，编号 1..n 连续
+    fn_bad: list[str] = []
+    n_defs = n_refs = 0
+    for f in EXPECTED:
+        txt = (SRC / f).read_text(encoding="utf-8")
+        defs = sorted(int(x) for x in re.findall(r"^\[\^(\d+)\]:", txt, re.M))
+        refs = sorted({int(x) for x in re.findall(r"\[\^(\d+)\](?!:)", txt)})
+        n_defs += len(defs)
+        n_refs += len(re.findall(r"\[\^(\d+)\](?!:)", txt))
+        if defs != list(range(1, len(defs) + 1)):
+            fn_bad.append(f"{f} 定义编号不连续 {defs}")
+        if refs != defs:
+            fn_bad.append(f"{f} refs={refs} defs={defs}")
+    check(not fn_bad, f"每章脚注引用==定义（{n_defs} 定义 / {n_refs} 引用）", "; ".join(fn_bad[:4]))
+
+    # 8) 渲染后的可见文本里没有裸 URL（脚注里的 <a> 不算裸）
+    class Visible(HTMLParser):
+        SKIP = {"a", "code", "pre", "script", "style"}
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.depth = dict.fromkeys(self.SKIP, 0)
+            self.text: list[str] = []
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            if tag in self.SKIP:
+                self.depth[tag] += 1
+
+        def handle_endtag(self, tag: str) -> None:
+            if tag in self.SKIP and self.depth[tag]:
+                self.depth[tag] -= 1
+
+        def handle_data(self, data: str) -> None:
+            if not any(self.depth.values()):
+                self.text.append(data)
+
+    bare: list[str] = []
+    for page in BOOK.glob("*.html"):
+        picker = Visible()
+        picker.feed(page.read_text(encoding="utf-8", errors="ignore"))
+        for m in re.finditer(r"https?://\S+", "".join(picker.text)):
+            bare.append(f"{page.name}: {m.group(0)[:40]}")
+    check(not bare, "渲染文本里没有裸 URL", "; ".join(bare[:4]))
+
+    # GFM 删除线：PDF 插图里的横线曾被误判成 Strikethrough，任何残留都算回归
+    strike: list[str] = []
+    for page in BOOK.glob("*.html"):
+        html = page.read_text(encoding="utf-8", errors="ignore")
+        for tag in ("del", "s"):
+            n = len(re.findall(rf"<{tag}[\s>]", html))
+            if n:
+                strike.append(f"{page.name}: <{tag}>x{n}")
+    check(not strike, "渲染结果里没有删除线 del/s", "; ".join(strike[:6]))
+
+    print()
+    if fails:
+        print(f"{len(fails)} 项未通过")
+        return 1
+    print("全部通过")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

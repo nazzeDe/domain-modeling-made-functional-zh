@@ -1,0 +1,689 @@
+#!/usr/bin/env python3
+"""把 book_source_temp/output.md 拆成 mdBook 的 src/ 树。
+
+可重复运行：每次都会覆盖 src/*.md、src/images/、src/SUMMARY.md。
+源文件只读，脚本不写 book_source_temp/ 下的任何东西。
+
+用法：python3 scripts/split_mdbook.py
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import sys
+from pathlib import Path
+
+PROJECT = Path(__file__).resolve().parents[1]
+SOURCE_DIR = PROJECT.parent / "book_source_temp"
+SOURCE = SOURCE_DIR / "output.md"
+IMAGES = SOURCE_DIR / "images"
+SRC = PROJECT / "src"
+REPORT = PROJECT / "scripts" / "page_refs.txt"
+
+# 页码引用：, 123 / ，123 / 、123 / 123–125 / xi / xi–xii
+PAGE = r"(?:\d+(?:\s*[–—−-]\s*\d+)?|[ivxlcdm]+(?:\s*[–—−-]\s*[ivxlcdm]+)?)"
+PAGE_REF = re.compile(rf"(?:[，,、]\s*(?:{PAGE})(?:\s*[、，,]\s*(?:{PAGE}))*)")
+
+FSHARP = re.compile(r"\|>|\b(?:let|type|match|fun|module|namespace|member)\b")
+JSON_BLOCK = re.compile(r'^\s*[\[{][\s\S]*"[^"\n]+"\s*:\s*[\s\S]*[\]}]\s*$')
+SQL_BLOCK = re.compile(r"^\s*(?:select|insert|update|delete|create\s+table)\b", re.I | re.M)
+SHELL_BLOCK = re.compile(r"^\s*(?:\$ |dotnet |curl |npm |pip )", re.M)
+PY_BLOCK = re.compile(r"^\s*(?:def \w+\(|import \w+|from \w+ import )", re.M)
+
+
+def label_fence(body: list[str]) -> str:
+    """给裸围栏猜一个语言标记，猜不准返回空串（即保持裸围栏）。"""
+    text = "\n".join(body)
+    head = next((ln for ln in body if ln.strip()), "")
+    if head.lstrip().startswith(("{", "[")) and JSON_BLOCK.match(text):
+        return "json"
+    if SQL_BLOCK.search(text):
+        return "sql"
+    if SHELL_BLOCK.search(text) and not FSHARP.search(text):
+        return "shell"
+    if PY_BLOCK.search(text) and not FSHARP.search(text):
+        return "python"
+    if FSHARP.search(text):
+        return "fsharp"
+    return ""
+
+
+def add_fence_langs(lines: list[str]) -> tuple[list[str], dict[str, int]]:
+    out: list[str] = []
+    stats = {"opened": 0, "labelled": 0, "bare": 0}
+    inside = False
+    body: list[str] = []
+    slot = -1
+    for line in lines:
+        if line.lstrip().startswith("```"):
+            stripped = line.strip()
+            if not inside:
+                inside, body, slot = True, [], -1
+                stats["opened"] += 1
+                if stripped == "```":
+                    slot = len(out)
+                    out.append(stripped)  # 先占位，闭合时按内容决定语言
+                else:
+                    out.append(line)
+                continue
+            inside = False
+            if slot >= 0:
+                lang = label_fence(body)
+                out[slot] = "```" + lang if lang else "```"
+                stats["labelled" if lang else "bare"] += 1
+            out.append(stripped)
+            continue
+        if inside:
+            body.append(line)
+        out.append(line)
+    return out, stats
+
+
+# 正文里 <int>/<T>/<kg> 这类伪泛型会被 Markdown 当成 HTML 内联标签，
+# pulldown-cmark 自动补 </int>，原文字符被吞掉（Option<int> 只剩 Option）。
+# 只保留书里真正用到的行内标签，其余一律转义；代码围栏、行内代码不动。
+INLINE_TAGS = {"sup", "mark"}
+TAG_LIKE = re.compile(r"<(/)([A-Za-z][A-Za-z0-9]*)([^<>\n]*?)>|<([A-Za-z][A-Za-z0-9]*)([^<>\n]*?)>")
+CODE_SPAN = re.compile(r"`+[^`\n]*?`+")
+
+
+def _escape_tag(m: re.Match[str]) -> str:
+    tag = (m.group(2) or m.group(4) or "").lower()
+    if tag in INLINE_TAGS:
+        return m.group(0)
+    return m.group(0).replace("<", "\\<", 1)[:-1] + "\\>"
+
+
+def escape_angle_tags(line: str) -> str:
+    """把非白名单的 <tag> 转义，跳过行内代码。"""
+    out: list[str] = []
+    pos = 0
+    for m in CODE_SPAN.finditer(line):
+        out.append(TAG_LIKE.sub(_escape_tag, line[pos : m.start()]))
+        out.append(m.group(0))
+        pos = m.end()
+    out.append(TAG_LIKE.sub(_escape_tag, line[pos:]))
+    return "".join(out)
+
+
+def escape_outside_fences(lines: list[str]) -> list[str]:
+    out: list[str] = []
+    inside = False
+    for line in lines:
+        if line.lstrip().startswith("```"):
+            inside = not inside
+            out.append(line)
+            continue
+        out.append(line if inside else escape_angle_tags(line))
+    return out
+
+
+# ---------------------------------------------------------------- 页码交叉引用
+#
+# 印刷页码 → 章。出处：英文原书 PDF（Domain Modeling Made Functional.pdf）的
+# 页脚页码逐页解析，与正文 76 处"第 N 页"全部对应（76/76 命中）；另有 8 处
+# 书中自述（如"第 10 章……第 191 页"）交叉验证无误。
+PAGE_TO_CHAPTER = {
+    **{p: 1 for p in range(3, 25)},
+    **{p: 2 for p in range(25, 43)},
+    **{p: 3 for p in range(43, 59)},
+    **{p: 4 for p in range(59, 77)},
+    **{p: 5 for p in range(77, 103)},
+    **{p: 6 for p in range(103, 119)},
+    **{p: 7 for p in range(119, 147)},
+    **{p: 8 for p in range(147, 161)},
+    **{p: 9 for p in range(161, 191)},
+    **{p: 10 for p in range(191, 221)},
+    **{p: 11 for p in range(221, 239)},
+    **{p: 12 for p in range(239, 265)},
+    **{p: 13 for p in range(265, 285)},
+}
+
+PAGE_NO = re.compile(r"第\s*(\d+)\s*页")
+# 后面紧跟（8 字以内）出现"图"的，是图引用
+FIGURE_REF = re.compile(r"第\s*(\d+)\s*页(?=[^，。；：\n]{0,8}?图)")
+NAMED_CHAPTER = re.compile(
+    r"第\s*\d+\s*章|《[^》]{1,20}》一章|[“\"][^”\"]{1,20}[”\"]一章|\*[^*\n]{1,40}\*一章"
+)
+NAMED_SECTION = re.compile(
+    r"(?:\*[^*\n]{1,40}\*|[“\"][^”\"\n]{1,40}[”\"])"
+    r"\s*[（(]?\s*(?:[，,]\s*)?(?:见|参见)?\s*第\s*\d+\s*页"
+    r"|第\s*\d+\s*页的[“\"]"
+)
+
+
+def ch_link(n: int) -> str:
+    return f"[第 {n} 章](ch{n:02d}.md)"
+
+
+# 机械替换会让这些句子读着别扭，或章名与实际 H1 不一致；只对本来就要改的行生效。
+# 章名以 src/chXX.md 的 H1 为准（实现：组合成管道 / 演进设计并保持整洁 …）。
+TITLE_FIXES = {
+    "ch01.md": [("第13章*让设计演进并保持整洁*", "第 13 章*演进设计并保持整洁*")],
+    "ch09.md": [("第7章*用管道为工作流建模*", "第 7 章*将工作流建模为管道*")],
+    "ch08.md": [("第 9 章*实现：组合管道*", "第 9 章*实现：组合成管道*")],
+    "ch03.md": [
+        ("《实现》一章", "第 9 章*实现：组合成管道*"),
+        ("《演进设计》一章", "第 13 章*演进设计并保持整洁*"),
+    ],
+    "ch07.md": [("“实现”一章", "第 9 章*实现：组合成管道*")],
+}
+PHRASE_FIXES = {
+    "ch01.md": [
+        (
+            "第 10 章*实现：处理错误*，我们会看到",
+            "第 10 章*实现：处理错误*中，我们会看到",
+        )
+    ],
+    "ch07.md": [("[第 3 章](ch03.md)洋葱架构的", "[第 3 章](ch03.md)中洋葱架构的")],
+    "ch02.md": [
+        (
+            "[第 12 章](ch12.md)关于持久化的章节中",
+            "讲到持久化的[第 12 章](ch12.md)中",
+        )
+    ],
+    "ch03.md": [
+        (
+            "[第 2 章](ch02.md)原来的工作流示意图",
+            "[第 2 章](ch02.md)中原来的工作流示意图",
+        )
+    ],
+    "ch05.md": [("*领域中的完整性与一致性*，进一步", "*领域中的完整性与一致性*中进一步")],
+    "ch10.md": [("*全函数*（参见*全函数*）", "*全函数*")],
+}
+
+
+def _note(stats: dict[str, int], kind: str) -> None:
+    stats[kind] += 1
+
+
+def _fix_line(line: str, current: int, fname: str, stats: dict[str, int]) -> str:
+    def target(page: str) -> int | None:
+        return PAGE_TO_CHAPTER.get(int(page))
+
+    def sub_figure(m: re.Match[str]) -> str:
+        ch = target(m.group(1))
+        if ch is None:
+            return m.group(0)
+        _note(stats, "figure")
+        return "本章" if ch == current else ch_link(ch)
+
+    line = FIGURE_REF.sub(sub_figure, line)
+    if NAMED_CHAPTER.search(line):
+        hits = len(PAGE_NO.findall(line))
+        for _ in range(hits):
+            _note(stats, "chapter")
+        line = re.sub(r"[（(]\s*(?:见|参见)?\s*第\s*\d+\s*页\s*[）)]", "", line)
+        line = re.sub(r"[，,]\s*(?:见|参见)?\s*第\s*\d+\s*页", "", line)
+        line = re.sub(r"第\s*\d+\s*页的", "", line)
+        line = re.sub(r"第\s*\d+\s*页", "", line)
+    elif NAMED_SECTION.search(line):
+        hits = len(PAGE_NO.findall(line))
+        for _ in range(hits):
+            _note(stats, "section")
+        line = re.sub(r"[，,]\s*(?:见|参见)\s*第\s*\d+\s*页", "", line)
+        line = re.sub(r"[，,]\s*第\s*\d+\s*页", "", line)
+        line = re.sub(r"[（(]\s*(?:见|参见)?\s*第\s*\d+\s*页\s*[）)]", "", line)
+        line = re.sub(r"第\s*\d+\s*页的(?=[“\"])", "", line)
+        line = re.sub(r"第\s*\d+\s*页", "", line)
+    else:
+        def sub_plain(m: re.Match[str]) -> str:
+            ch = target(m.group(1))
+            if ch is None:
+                return m.group(0)
+            _note(stats, "plain")
+            return "本章" if ch == current else ch_link(ch)
+
+        line = PAGE_NO.sub(sub_plain, line)
+
+    for old, new in TITLE_FIXES.get(fname, ()):
+        line = line.replace(old, new)
+    for old, new in PHRASE_FIXES.get(fname, ()):
+        line = line.replace(old, new)
+    return line
+
+
+# PDF 插图里的铁轨/横线是矢量矩形，压在图注文字的 bbox 上，pymupdf4llm 把它
+# 误判成 Strikethrough，于是把图注拆成 ~~…~~ 碎片塞进正文（PDF 的 StrikeOut
+# 注解数为 0，不是真的删除线）。按内容签名定点清理：签名对不上就直接失败，
+# 免得源文件一变就静默漏掉；其余行只做通用防御，剥标记留文字。
+STRIKE_OPS: dict[str, list[tuple[str, str | None]]] = {
+    "ch04.md": [
+        ("~~<mark>变</mark>~~ ~~<mark>换</mark>~~", None),  # 图注碎片，PNG -0072-01 紧随其后
+        ("有效输入的集合 ~~函数~~", None),  # 同一张图，PNG -0074-02/03 覆盖
+    ],
+    "ch08.md": [
+        ("~~底层~~ ~~<mark>操作</mark>~~", None),  # PNG -0166-02
+    ],
+    "ch13.md": [
+        # 这一页是矢量图、没有导出 PNG，所以只把被横线切断的词拼回去，不新增说法
+        ("~~变~~ 换后的工作流", "变换后的工作流；营业时间限定的工作流函数；变换器函数"),
+    ],
+}
+
+
+def strip_strike_debris(
+    body: list[str], fname: str, stats: dict[str, int]
+) -> list[str]:
+    pending = list(STRIKE_OPS.get(fname, []))
+    out: list[str] = []
+    in_code = False
+    for line in body:
+        if line.lstrip().startswith("```"):
+            in_code = not in_code
+        drop = False
+        if not in_code:
+            for i, (sig, repl) in enumerate(pending):
+                if sig in line:
+                    pending.pop(i)
+                    if repl is None:
+                        drop = True
+                        stats["drop"] += 1
+                    else:
+                        line = repl
+                        stats["replace"] += 1
+                    break
+            else:
+                if "~~" in line:  # 通用防御：别的书踩同一个坑时至少不划掉文字
+                    line = line.replace("~~", "")
+                    stats["marker"] += 1
+        if not drop:
+            out.append(line)
+    if pending:
+        raise SystemExit(f"{fname}: 删除线碎片签名没匹配到，源文件变了？{pending!r}")
+    return out
+
+
+def fix_page_refs(
+    body: list[str], chapter_no: int, fname: str, stats: dict[str, int]
+) -> list[str]:
+    """把"第 N 页"换成"本章 / [第 X 章](chXX.md)"，图引用保留"图"。"""
+    return [
+        _fix_line(line, chapter_no, fname, stats) if PAGE_NO.search(line) else line
+        for line in body
+    ]
+
+
+# ---------------------------------------------------------------- 脚注
+#
+# 原译文把页尾注释写成"注 N：URL"或"1. URL"列表项，正文里留下裸数字角标。
+# 这里统一转成 mdBook（pulldown-cmark）原生脚注：[^N] + [^N]: <URL>。
+# 注意执行顺序：必须在 escape_angle_tags 之后，否则 <URL> 的尖括号会被转义。
+
+DEF_NOTE = re.compile(r"^\s*注\s*(\d+)\s*[：:]\s*(\S+)\s*$")
+DEF_LIST = re.compile(r"^\s*(\d+)\.\s+(https?://\S+)\s*$")
+URL_TAIL = re.compile(r"[，。、；;）)\s]+$")
+
+# 本章有角标、译文里却没有 URL 的注释。URL 全部来自英文原书 PDF 页脚
+# （pymupdf 逐页抠取，见报告），其中 ch10:1 与 ch13:2 是规格里漏数的两条。
+FOOTNOTE_BACKFILL: dict[str, dict[int, str]] = {
+    "foreword.md": {1: "https://pragprog.com/titles/swdddf/source_code"},
+    "ch03.md": {
+        2: "https://www.martinfowler.com/bliki/MicroservicePremium.html",
+        6: "https://www.infoq.com/articles/consumer-driven-contracts",
+    },
+    "ch06.md": {
+        1: "https://fsprojects.github.io/FSharpx.Collections/",
+        2: "http://www.enterpriseintegrationpatterns.com/ramblings/18_starbucks.html",
+    },
+    "ch10.md": {
+        1: "https://fsharpforfunandprofit.com/posts/elevated-world-4/",
+        2: "https://fsharpforfunandprofit.com/posts/elevated-world-3/#validation",
+    },
+    "ch12.md": {
+        1: "http://microservices.io/patterns/data/event-sourcing.html",
+        6: "http://fsprojects.github.io/FSharp.Data.SqlClient/",
+    },
+    "ch13.md": {2: "https://en.wikipedia.org/wiki/Buy_one,_get_one_free"},
+}
+
+# 角标与正文之间被空格/逗号隔开的两处，以及 ch13 被排版成孤立列表项的 "- 2)"。
+SPACED_BADGES: dict[str, list[tuple[str, str, int]]] = {
+    "ch03.md": [("*消费者驱动契约* 6", "*消费者驱动契约*[^6]", 6)],
+    "ch13.md": [("*活动模式* 1", "*活动模式*[^1]", 1)],
+}
+CODE_SPLIT = re.compile(r"(`+[^`\n]*?`+)")
+# 裸数字角标：紧跟在非空白字符后，后面是空白/标点；
+# 编号必须在本章定义集合里，否则可能误伤 C4、F# 4.1、add1 之类正文。
+ATTACHED_BADGE = re.compile(r"(?<=[^\s\d])(\d+)(?=[\s。，、）)*（]|$)")
+
+
+def _map_outside_code(line: str, fn: "object") -> str:
+    parts = CODE_SPLIT.split(line)
+    return "".join(p if i % 2 else fn(p) for i, p in enumerate(parts))  # type: ignore[operator]
+
+
+def _convert_badges(
+    line: str, defs: dict[int, str], refs: set[int], fname: str, stats: dict[str, int]
+) -> str:
+    def noteref(m: re.Match[str]) -> str:
+        n = int(m.group(1))
+        if n not in defs:
+            return m.group(0)
+        refs.add(n)
+        _note(stats, "note_badge")
+        return f"[^{n}]"
+
+    def sup(m: re.Match[str]) -> str:
+        n = int(m.group(1))
+        if n not in defs:
+            return m.group(0)
+        refs.add(n)
+        _note(stats, "sup_badge")
+        return f"[^{n}]"
+
+    line = _map_outside_code(line, lambda s: re.sub(r"（注\s*(\d+)）", noteref, s))
+    line = _map_outside_code(line, lambda s: re.sub(r"<sup>(\d+)</sup>", sup, s))
+
+    for old, new, n in SPACED_BADGES.get(fname, ()):
+        if old in line:
+            line = line.replace(old, new)
+            refs.add(n)
+            _note(stats, "bare_badge")
+
+    def attached(text: str) -> str:
+        def repl(m: re.Match[str]) -> str:
+            n = int(m.group(1))
+            if n not in defs:
+                return m.group(0)
+            before = text[: m.start()]
+            word = re.search(r"[A-Za-z_][A-Za-z0-9_]*$", before)
+            if (word.group(0) if word else "") + m.group(1) in {"C4", "add1"}:
+                return m.group(0)
+            if before.endswith(".") and len(before) > 1 and before[-2].isdigit():
+                return m.group(0)  # 4.1 / 1.5 这类版本号与小数
+            if text[m.end() : m.end() + 6].startswith(" 是 int"):
+                return m.group(0)  # "例如，1 是 int 类型的成员"
+            refs.add(n)
+            _note(stats, "bare_badge")
+            return f"[^{n}]"
+
+        return ATTACHED_BADGE.sub(repl, text)
+
+    return _map_outside_code(line, attached)
+
+
+def convert_footnotes(
+    body: list[str], fname: str, stats: dict[str, int]
+) -> tuple[list[str], dict[int, str]]:
+    defs: dict[int, str] = {}
+    out: list[str] = []
+    is_def: list[bool] = []
+    for line in body:
+        m = DEF_NOTE.match(line) or DEF_LIST.match(line)
+        if m:
+            n, url = int(m.group(1)), URL_TAIL.sub("", m.group(2))
+            defs[n] = url
+            out.append(f"[^{n}]: <{url}>")
+            is_def.append(True)
+            _note(stats, "def")
+        else:
+            out.append(line)
+            is_def.append(False)
+
+    for n, url in FOOTNOTE_BACKFILL.get(fname, {}).items():
+        if n not in defs:
+            defs[n] = url
+            out.append(f"[^{n}]: <{url}>")
+            is_def.append(True)
+            _note(stats, "backfill")
+
+    refs: set[int] = set()
+    if fname == "ch13.md":
+        # 脚注 2 被译文排成了一个孤立的列表项
+        kept = [(ln, d) for ln, d in zip(out, is_def) if ln.strip() != "- 2)"]
+        out = [ln for ln, _ in kept]
+        is_def = [d for _, d in kept]
+        out = [ln.replace("（BOGOF）", "（BOGOF）[^2]") for ln in out]
+        refs.add(2)
+        _note(stats, "bare_badge")
+    inside = False
+    for i, line in enumerate(out):
+        if line.lstrip().startswith("```"):
+            inside = not inside
+            continue
+        if inside or is_def[i] or line.startswith("#"):
+            continue
+        out[i] = _convert_badges(line, defs, refs, fname, stats)
+
+    unused = set(defs) - refs
+    if unused:  # mdBook 会静默丢弃没人引用的定义，这里直接删掉并计数
+        kept = []
+        for line, d in zip(out, is_def):
+            m = re.match(r"^\[\^(\d+)\]:", line) if d else None
+            if m and int(m.group(1)) in unused:
+                continue
+            kept.append(line)
+        out = kept
+        stats["dropped_defs"] += len(unused)
+        defs = {n: u for n, u in defs.items() if n in refs}
+
+    missing = sorted(refs - set(defs))
+    if missing:
+        raise SystemExit(f"{fname}: 角标 {missing} 没有定义")
+
+    labels = sorted(defs)
+    if labels != list(range(1, len(labels) + 1)):
+        raise SystemExit(f"{fname}: 脚注编号不连续 {labels}")
+    return out, defs
+
+
+def split_sections(lines: list[str]) -> list[tuple[str, int, int]]:
+    """按一级标题切段，返回 (标题, 起始行, 结束行) —— 0-based，左闭右开。"""
+    heads = [
+        (i, ln[2:].strip())
+        for i, ln in enumerate(lines)
+        if ln.startswith("# ")
+    ]
+    if not heads:
+        raise SystemExit("output.md 里没有一级标题")
+    sections: list[tuple[str, int, int]] = []
+    if heads[0][0] > 0:
+        sections.append(("封面", 0, heads[0][0]))
+    for idx, (start, title) in enumerate(heads):
+        end = heads[idx + 1][0] if idx + 1 < len(heads) else len(lines)
+        sections.append((title, start, end))
+    return sections
+
+
+# OCR 把两条索引粘在同一行时补回断行（页码也归属后一条）。
+OCR_ENTRY_SPLITS = {
+    "I/O（输入/输出），*参见*输入/输出（I/O） 标识": [
+        "I/O（输入/输出），*参见*输入/输出（I/O）",
+        "标识",
+    ],
+}
+
+
+def strip_page_refs(text: str) -> list[str]:
+    """删掉索引行里的页码，按原分隔拆成词条列表。"""
+    marked = PAGE_REF.sub("\x00", text).replace("；", "\x00").replace(";", "\x00")
+    chunks = [c.strip(" \t，,、；;：") for c in marked.split("\x00")]
+    out: list[str] = []
+    for c in chunks:
+        if not c or re.fullmatch(r"[\s,，、；;]*", c):
+            continue
+        c = c.replace(", ", "，")  # OCR 留下的英文逗号分隔符
+        out.extend(OCR_ENTRY_SPLITS.get(c, [c]))
+    return out
+
+
+def build_index(lines: list[str], start: int, end: int) -> tuple[list[str], dict[str, int]]:
+    stats = {"groups": 0, "entries": 0, "dropped_pages": 0, "dupes": 0, "empty_groups": 0}
+    # 索引止于致谢/广告页
+    body = lines[start:end]
+    for i, ln in enumerate(body):
+        if ln.startswith("#### 谢谢"):
+            body = body[:i]
+            break
+    out: list[str] = []
+    group: str | None = None
+    seen: set[str] = set()
+    entries: list[str] = []
+
+    def flush() -> None:
+        nonlocal entries
+        if group is None:
+            return
+        if not entries:
+            stats["empty_groups"] += 1
+            return
+        out.append(f"## {group}")
+        out.append("")
+        out.extend(f"- {e}" for e in entries)
+        out.append("")
+        entries = []
+
+    for raw in body:
+        line = raw.rstrip()
+        if line.startswith("## "):
+            flush()
+            heading = PAGE_REF.sub("", line[3:]).strip(" ，,、；;：")
+            stats["groups"] += 1
+            if not heading:
+                group = None
+                continue
+            group = heading
+            seen = set()
+            continue
+        if not line.strip():
+            continue
+        if group is None:
+            continue
+        for entry in strip_page_refs(line):
+            if entry in seen:
+                stats["dupes"] += 1
+                continue
+            seen.add(entry)
+            entries.append(entry)
+            stats["entries"] += 1
+    flush()
+    return out, stats
+
+
+def main() -> int:
+    lines = SOURCE.read_text(encoding="utf-8").splitlines()
+    sections = split_sections(lines)
+    SRC.mkdir(parents=True, exist_ok=True)
+
+    part_of: dict[str, str] = {}
+    current_part = ""
+    chapters: list[tuple[str, str, str]] = []  # (file, title, part)
+    others: list[tuple[str, str]] = []  # (file, title) 非章
+    index_lines: list[str] = []
+    report: list[str] = []
+    fence_stats = {"opened": 0, "labelled": 0, "bare": 0}
+    page_stats = {"chapter": 0, "section": 0, "figure": 0, "plain": 0}
+    fn_stats = {"def": 0, "backfill": 0, "dropped_defs": 0,
+                "note_badge": 0, "sup_badge": 0, "bare_badge": 0}
+    cov_stats = {"def": 0}
+    strike_stats = {"drop": 0, "replace": 0, "marker": 0}
+
+    for title, start, end in sections:
+        if title == "索引":
+            index_lines, _istats = build_index(lines, start, end)
+            others.append(("index.md", "索引"))
+            continue
+        part_match = re.match(r"第(.+)部分\s*(.*)", title)
+        if part_match:
+            current_part = title
+            continue
+        body = lines[start:end]
+        chapter_no = None
+        if title.startswith("第") and "章" in title:
+            chapter_no = int(re.search(r"第(\d+)章", title).group(1))
+            body = fix_page_refs(body, chapter_no, f"ch{chapter_no:02d}.md", page_stats)
+        body, stats = add_fence_langs(body)
+        body = escape_outside_fences(body)
+        for k in fence_stats:
+            fence_stats[k] += stats[k]
+        strike_name = (
+            f"ch{chapter_no:02d}.md" if chapter_no is not None
+            else ("foreword.md" if title == "前言" else "")
+        )
+        body = strip_strike_debris(body, strike_name, strike_stats)
+        if title == "前言":
+            others.append(("foreword.md", title))
+            body, _defs = convert_footnotes(body, "foreword.md", fn_stats)
+            text = "\n".join(body).strip() + "\n"
+            (SRC / "foreword.md").write_text(text, encoding="utf-8")
+            continue
+        if chapter_no is not None:
+            fname = f"ch{chapter_no:02d}.md"
+            chapters.append((fname, title, current_part))
+            body, _defs = convert_footnotes(body, fname, fn_stats)
+            text = "\n".join(body).strip() + "\n"
+            (SRC / fname).write_text(text, encoding="utf-8")
+            continue
+        if title == "封面":
+            # 封面唯一的注释是行内的 pragprog 链接，走脚注：
+            # 定义必须在 escape_outside_fences 之后再写，否则 <…> 会被转义。
+            text = "\n".join(body)
+            text = text.replace(" _https://pragprog.com_", "[^1]").replace(
+                "_https://pragprog.com_", "[^1]"
+            )
+            text = text.strip() + "\n\n[^1]: <https://pragprog.com>\n"
+            # 封面没有自己的一级标题，补一个当页面标题
+            text = "# 领域建模：函数式方法\n\n" + text
+            (SRC / "cover.md").write_text(text, encoding="utf-8")
+            others.append(("cover.md", "封面"))
+            cov_stats["def"] += 1
+            continue
+        raise SystemExit(f"未识别的一级标题：{title!r}")
+
+    (SRC / "index.md").write_text(
+        "# 索引\n\n" + "\n".join(index_lines).strip() + "\n", encoding="utf-8"
+    )
+
+    # 图片
+    if (SRC / "images").exists():
+        shutil.rmtree(SRC / "images")
+    shutil.copytree(IMAGES, SRC / "images")
+
+    # SUMMARY.md
+    summary = ["# Summary", "", "[封面](cover.md)", "[前言](foreword.md)", ""]
+    part_names: list[str] = []
+    for _f, _t, p in chapters:
+        if p and p not in part_names:
+            part_names.append(p)
+    for p in part_names:
+        summary += [f"# {p}", ""]
+        summary += [f"- [{t}]({f})" for f, t, cp in chapters if cp == p]
+        summary.append("")
+    summary += ["# 索引", "", "[索引](index.md)", ""]
+    (SRC / "SUMMARY.md").write_text("\n".join(summary), encoding="utf-8")
+
+    # 页码交叉引用报告（只报告不改）
+    for fname, _t, _p in chapters + [("foreword.md", "前言", "")]:
+        path = SRC / fname
+        for i, ln in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            for m in re.finditer(r"[^。；\n]*第\s*\d+\s*页[^。；\n]*", ln):
+                snippet = m.group(0).strip()
+                if snippet:
+                    report.append(f"{fname}:{i}: {snippet}")
+    REPORT.write_text("\n".join(report) + "\n", encoding="utf-8")
+
+    print(f"source lines       : {len(lines)}")
+    print(f"h1 sections        : {len(sections)}")
+    print(f"chapter files      : {len(chapters)} + cover/foreword/index = {len(chapters) + 3}")
+    print(f"parts              : {part_names}")
+    print(f"fences opened      : {fence_stats['opened']} labelled={fence_stats['labelled']} bare={fence_stats['bare']}")
+    print(f"images copied      : {len(list((SRC / 'images').iterdir()))}")
+    print(f"index groups/items : {sum(1 for l in index_lines if l.startswith('## '))} / {sum(1 for l in index_lines if l.startswith('- '))}")
+    print(f"page refs reported : {len(report)} residual -> {REPORT.relative_to(PROJECT)}")
+    print(f"page refs fixed    : {page_stats} (attached figure/plain are both figures or links)")
+    print(f"footnotes          : defs={fn_stats['def']} backfill={fn_stats['backfill']} "
+          f"cover=1 dropped={fn_stats['dropped_defs']}")
+    print(f"footnote badges    : attached={fn_stats['bare_badge']} note={fn_stats['note_badge']} "
+          f"sup={fn_stats['sup_badge']}")
+    hits = strike_stats["drop"] + strike_stats["replace"]
+    if hits != 4:
+        raise SystemExit(f"删除线碎片定点处理命中 {hits} 处，应为 4 处 —— 源文件变了？")
+    print(f"strike debris      : drop={strike_stats['drop']} replace={strike_stats['replace']} "
+          f"markers-stripped={strike_stats['marker']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

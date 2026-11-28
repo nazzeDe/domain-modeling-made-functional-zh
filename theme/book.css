@@ -1,0 +1,161 @@
+/* 领域建模：函数式方法 —— mdBook 定制样式（不引入 webfont） */
+
+:root {
+    --content-max-width: 46rem;
+    --mono-font: "Maple Mono NF CN", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+html {
+    font-size: 16px;
+}
+
+body,
+.content {
+    font-family: system-ui, "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+}
+
+/* ---------- 正文排版 ---------- */
+
+.content p,
+.content li {
+    line-height: 1.9;
+}
+
+.content p {
+    margin: 1.1em 0;
+}
+
+.content h2 {
+    margin-top: 2.4em;
+}
+
+.content h3 {
+    margin-top: 1.8em;
+}
+
+.content blockquote p {
+    margin: 0.5em 0;
+}
+
+/* ---------- 图片 ---------- */
+
+.content img {
+    display: block;
+    margin: 1.5em auto;
+    max-width: 100%;
+    height: auto;
+}
+
+/* ---------- 表格：斑马纹 ---------- */
+
+table {
+    display: table;
+    margin: 1.5em auto;
+    max-width: 100%;
+}
+
+table td,
+table th {
+    padding: 0.45em 1.1em;
+}
+
+table tbody tr:nth-child(2n) {
+    background: var(--table-alternate-bg);
+}
+
+/* ---------- 代码块：深色底 + 圆角 + 横向滚动 ---------- */
+
+pre {
+    margin: 1.3em 0;
+    padding: 0;
+    border-radius: 8px;
+    overflow-x: auto;
+}
+
+pre > code,
+pre > code.hljs {
+    display: block;
+    padding: 1em 1.2em;
+    overflow-x: auto;
+    border-radius: 8px;
+    background: #1f2430;
+    color: #e6edf3;
+    font-family: var(--mono-font);
+    font-size: 0.86em;
+    line-height: 1.65;
+    white-space: pre;
+}
+
+/* 深色底上的语法配色（覆盖 mdBook 浅色主题的 token 颜色） */
+
+pre > code.hljs .hljs-comment,
+pre > code.hljs .hljs-quote {
+    color: #8b949e;
+    font-style: italic;
+}
+
+pre > code.hljs .hljs-keyword,
+pre > code.hljs .hljs-selector-tag,
+pre > code.hljs .hljs-doctag,
+pre > code.hljs .hljs-formula {
+    color: #ff7b72;
+}
+
+pre > code.hljs .hljs-string,
+pre > code.hljs .hljs-attr,
+pre > code.hljs .hljs-attribute,
+pre > code.hljs .hljs-template-tag {
+    color: #a5d6a7;
+}
+
+pre > code.hljs .hljs-number,
+pre > code.hljs .hljs-literal,
+pre > code.hljs .hljs-symbol,
+pre > code.hljs .hljs-bullet,
+pre > code.hljs .hljs-built_in,
+pre > code.hljs .hljs-type,
+pre > code.hljs .hljs-class .hljs-title {
+    color: #79c0ff;
+}
+
+pre > code.hljs .hljs-title,
+pre > code.hljs .hljs-section,
+pre > code.hljs .hljs-function .hljs-title {
+    color: #d2a8ff;
+}
+
+pre > code.hljs .hljs-variable,
+pre > code.hljs .hljs-template-variable,
+pre > code.hljs .hljs-name,
+pre > code.hljs .hljs-tag,
+pre > code.hljs .hljs-selector-id,
+pre > code.hljs .hljs-selector-class {
+    color: #ffa657;
+}
+
+pre > code.hljs .hljs-meta,
+pre > code.hljs .hljs-link {
+    color: #ffd866;
+}
+
+pre > code.hljs .hljs-emphasis {
+    font-style: italic;
+}
+
+pre > code.hljs .hljs-strong {
+    font-weight: 700;
+}
+
+/* 行内代码不进深色块 */
+:not(pre) > code {
+    font-family: var(--mono-font);
+    font-size: 0.88em;
+    padding: 0.12em 0.35em;
+    border-radius: 4px;
+    background: var(--quote-bg);
+}
+
+/* 索引页：一行一个词条，读起来别太挤 */
+.content ul li {
+    margin: 0.15em 0;
+}

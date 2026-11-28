@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+from html import unescape as unescape_html
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote
@@ -268,6 +269,31 @@ def main() -> int:
             thin.append(f"{md.name}:{hit['a_close'] + 1} 夹层={hit['gap']}")
     check(not thin, "没有被切断的代码清单（薄夹层断块 0 处）", "; ".join(thin[:4]))
 
+
+    # 22) 被 PDF 拍成列表项的清单已收回围栏：每处清单的代码首行必须在 <pre> 内、
+    #     不能出现在 <li> 内（阈值 0；判定按 split_mdbook 的同一张复原表，避免第二份逻辑）。
+    from split_mdbook import LISTING_RESTORES  # noqa: E402
+
+    def pre_blocks(h: str) -> list[str]:
+        return re.findall(r"<pre><code[^>]*>(.*?)</code></pre>", h, re.S)
+
+    def lis(h: str) -> list[str]:
+        return re.findall(r"<li>(.*?)</li>", h, re.S)
+
+    stray: list[str] = []
+    for rule in LISTING_RESTORES:
+        want = unescape_html(rule["check"]).strip()
+        book_html = BOOK / rule["file"].replace(".md", ".html")
+        if not book_html.exists():
+            stray.append(f"{rule['file']}: 缺少 {book_html.name}")
+            continue
+        h = book_html.read_text(encoding="utf-8")
+        in_pre = sum(1 for b in pre_blocks(h) if want in unescape_html(re.sub(r"<[^>]+>", "", b)))
+        in_li = sum(1 for b in lis(h) if want in unescape_html(re.sub(r"<[^>]+>", "", b)))
+        if in_pre == 0 or in_li:
+            stray.append(f"{rule['file']}: pre={in_pre} li={in_li} ← {want[:36]}")
+    check(not stray, "被拍成列表项的清单已收回围栏（9 处锚点在 <pre>，<li> 内 0 处）",
+          "; ".join(stray[:3]))
 
     print()
     if fails:

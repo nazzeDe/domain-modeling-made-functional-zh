@@ -225,6 +225,249 @@ def fix_fsharp_bar_indent(
     return out
 
 
+# 有 9 处清单被 PDF 排版拍成了"列表项 + 半截围栏"：代码行被切成加粗关键词、
+# 斜体、行内代码，两侧各挂半个围栏。复原文本逐行取自英文原版 PDF 的等宽字体
+# 区域（DejaVuSansMono，缩进由 x 偏移 / 4.69pt 推出），不是靠去标记猜的。
+# 签名（首行/末行）匹配不到、或命中数不等于本表条数，就退出，绝不静默跳过。
+LISTING_RESTORES = [
+    dict(
+        file="ch04.md",
+        first='- **`let`** `printQuantity aOrderQty =` **`match`** `aOrderQty` **`with`**',
+        last='- `| KilogramQuantity kgQty -> printfn` _`"%g kg"`_ `kgQty`',
+        close_fence=False,
+        check='printfn "%g kg" kgQty',
+        body="""
+```fsharp
+let printQuantity aOrderQty =
+  match aOrderQty with
+  | UnitQuantity uQty ->
+    printfn "%i units" uQty
+  | KilogramQuantity kgQty ->
+    printfn "%g kg" kgQty
+```
+""",
+    ),
+    dict(
+        file="ch09.md",
+        first="- **`let`** `toCustomerInfo (customer:UnvalidatedCustomerInfo) : CustomerInfo =`",
+        last="customerInfo",
+        close_fence=True,
+        check='let emailAddress = customer.EmailAddress |> EmailAddress.create',
+        body="""
+```fsharp
+let toCustomerInfo (customer:UnvalidatedCustomerInfo) : CustomerInfo =
+  // create the various CustomerInfo properties
+  // and throw exceptions if invalid
+  let firstName = customer.FirstName |> String50.create
+  let lastName = customer.LastName |> String50.create
+  let emailAddress = customer.EmailAddress |> EmailAddress.create
+  // create a PersonalName
+  let name : PersonalName = {
+    FirstName = firstName
+    LastName = lastName
+    }
+  // create a CustomerInfo
+  let customerInfo : CustomerInfo = {
+    Name = name
+    EmailAddress = emailAddress
+    }
+  // ... and return it
+  customerInfo
+```
+""",
+    ),
+    dict(
+        file="ch09.md",
+        first="- **`let`** `toProductCode (checkProductCodeExists:CheckProductCodeExists) productCode =`",
+        last="|> checkProduct",
+        close_fence=True,
+        check='predicateToPassthru errorMsg checkProductCodeExists productCode',
+        body="""
+```fsharp
+let toProductCode (checkProductCodeExists:CheckProductCodeExists) productCode =
+  // create a local ProductCode -> ProductCode function
+  // suitable for using in a pipeline
+  let checkProduct productCode =
+    let errorMsg = sprintf "Invalid: %A" productCode
+    predicateToPassthru errorMsg checkProductCodeExists productCode
+  // assemble the pipeline
+  productCode
+  |> ProductCode.create
+  |> checkProduct
+```
+""",
+    ),
+    dict(
+        file="ch09.md",
+        first="- _`/// Transform a ValidatedOrderLine to a PricedOrderLine`_",
+        last="}",
+        close_fence=True,
+        check='LinePrice = linePrice',
+        body="""
+```fsharp
+/// Transform a ValidatedOrderLine to a PricedOrderLine
+let toPricedOrderLine getProductPrice (line:ValidatedOrderLine) : PricedOrderLine =
+  let qty = line.Quantity |> OrderQuantity.value
+  let price = line.ProductCode |> getProductPrice
+  let linePrice = price |> Price.multiply qty
+  {
+    OrderLineId = line.OrderLineId
+    ProductCode = line.ProductCode
+    Quantity = line.Quantity
+    LinePrice = linePrice
+    }
+```
+""",
+    ),
+    dict(
+        file="ch10.md",
+        nth=1,  # 这一行清单在章内出现两次（第一处是 throw 版），取第二处
+        first="- **`let`** `validateOrder unvalidatedOrder =`",
+        last="// etc",
+        close_fence=True,
+        # 伪代码（"..." 与 "or return Error" 都是散文式占位），裸围栏，不标 fsharp
+        check='| ?: AuthenticationException -> Error "bad credentials"',
+        body="""
+```
+let validateOrder unvalidatedOrder =
+  let orderIdResult = ... create order id (or return Error)
+  if orderIdResult is Error then
+    return
+  let customerInfoResult = ... create name (or return Error)
+  if customerInfoResult is Error then
+    return
+  try
+    let shippingAddressResult = ... create valid address (or return Error)
+    if shippingAddress is Error then
+      return
+    // ...
+  with
+  | ?: TimeoutException -> Error "service timed out"
+  | ?: AuthenticationException -> Error "bad credentials"
+  // etc
+```
+""",
+    ),
+    dict(
+        file="ch10.md",
+        first="- **`let`** `functionAWithFruitError input = input`",
+        last="- `|> Result.mapError AppleErrorCase`",
+        close_fence=False,
+        check='|> Result.mapError AppleErrorCase',
+        body="""
+```fsharp
+let functionAWithFruitError input =
+  input
+  |> functionA
+  |> Result.mapError AppleErrorCase
+```
+""",
+    ),
+    dict(
+        file="ch10.md",
+        first="- _`// type of functionA`_",
+        last="// type of functionAWithFruitError Apple -> Result<Bananas,FruitError>",
+        close_fence=True,
+        check='// type of functionAWithFruitError',
+        body="""
+```fsharp
+// type of functionA
+Apple -> Result<Bananas,AppleError>
+// type of functionAWithFruitError
+Apple -> Result<Bananas,FruitError>
+```
+""",
+    ),
+    dict(
+        file="ch12.md",
+        first="- _`// do first call`_ `markAsFullyPaid connection invoiceId`",
+        last="| Ok _ -> ...",
+        close_fence=True,
+        check='unmarkAsFullyPaid connection invoiceId',
+        body="""
+```fsharp
+// do first call
+markAsFullyPaid connection invoiceId
+// do second call
+let result = markPaymentCompleted connection paymentId
+// if second call fails, do compensating transaction
+match result with
+| Error err ->
+  // compensate for error
+  unmarkAsFullyPaid connection invoiceId
+| Ok _ -> ...
+```
+""",
+    ),
+    dict(
+        file="ch13.md",
+        first='- **`let`** `(|UsLocalState|UsRemoteState|International|) address =` '
+              '**`if`** `address.Country =` _`"US"`_ **`then match`** `address.State` **`with`**',
+        last="International",
+        close_fence=True,
+        # 脚注定义行留在原位（mdBook 在页尾渲染定义，位置不影响输出）
+        check='| "CA" | "OR" | "AZ" | "NV" ->',
+        body="""
+[^1]: <https://docs.microsoft.com/en-us/dotnet/fsharp/language-reference/active-patterns>
+
+```fsharp
+let (|UsLocalState|UsRemoteState|International|) address =
+  if address.Country = "US" then
+    match address.State with
+    | "CA" | "OR" | "AZ" | "NV" ->
+      UsLocalState
+    | _ ->
+      UsRemoteState
+  else
+    International
+```
+""",
+    ),
+]
+
+
+def _find_listing_span(lines: list[str], rule: dict) -> tuple[int, int]:
+    first = rule["first"]
+    hits = [i for i, ln in enumerate(lines) if ln.strip() == first]
+    nth = rule.get("nth", 0)
+    if len(hits) <= nth:
+        raise SystemExit(
+            f"[restore] {rule['file']}: 找不到清单起点（第 {nth + 1} 次出现）：{first}"
+        )
+    start = hits[nth]
+    end = None
+    for j in range(start + 1, len(lines)):
+        if lines[j].strip() == rule["last"]:
+            end = j
+            break
+    if end is None:
+        raise SystemExit(f"[restore] {rule['file']}: 找不到清单终点：{rule['last']}")
+    if rule["close_fence"]:
+        k = end + 1
+        while k < len(lines) and lines[k].strip() != "```":
+            k += 1
+        if k >= len(lines):
+            raise SystemExit(f"[restore] {rule['file']}: 清单缺少收尾围栏")
+        end = k
+    return start, end
+
+
+def restore_flattened_listings(
+    body: list[str], fname: str, stats: dict[str, int]
+) -> list[str]:
+    """把被拍成列表项的清单收回一个围栏块（必须在 convert_footnotes 之后跑）。"""
+    rules = [r for r in LISTING_RESTORES if r["file"] == fname]
+    if not rules:
+        return body
+    out = body[:]
+    for rule in rules:
+        start, end = _find_listing_span(out, rule)
+        out[start:end + 1] = rule["body"].strip("\n").split("\n")
+        stats[fname] = stats.get(fname, 0) + 1
+        stats["total"] = stats.get("total", 0) + 1
+    return out
+
+
 # 正文里 <int>/<T>/<kg> 这类伪泛型会被 Markdown 当成 HTML 内联标签，
 # pulldown-cmark 自动补 </int>，原文字符被吞掉（Option<int> 只剩 Option）。
 # 只保留书里真正用到的行内标签，其余一律转义；代码围栏、行内代码不动。
@@ -737,6 +980,7 @@ def main() -> int:
     strike_stats = {"drop": 0, "replace": 0, "marker": 0}
     rejoin_stats: dict[str, int] = {}
     indent_stats: dict[str, int] = {}
+    restore_stats: dict[str, int] = {}
 
     for title, start, end in sections:
         if title == "索引":
@@ -779,6 +1023,7 @@ def main() -> int:
             fname = f"ch{chapter_no:02d}.md"
             chapters.append((fname, title, current_part))
             body, _defs = convert_footnotes(body, fname, fn_stats)
+            body = restore_flattened_listings(body, fname, restore_stats)
             text = "\n".join(body).strip() + "\n"
             (SRC / fname).write_text(text, encoding="utf-8")
             continue
@@ -801,6 +1046,12 @@ def main() -> int:
     (SRC / "index.md").write_text(
         "# 索引\n\n" + "\n".join(index_lines).strip() + "\n", encoding="utf-8"
     )
+
+    if restore_stats.get("total", 0) != len(LISTING_RESTORES):
+        raise SystemExit(
+            f"[restore] 只复原了 {restore_stats.get('total', 0)} 处清单，"
+            f"应为 {len(LISTING_RESTORES)} 处"
+        )
 
     # 图片
     if (SRC / "images").exists():
@@ -851,6 +1102,8 @@ def main() -> int:
         raise SystemExit(f"删除线碎片定点处理命中 {hits} 处，应为 4 处 —— 源文件变了？")
     print(f"strike debris      : drop={strike_stats['drop']} replace={strike_stats['replace']} "
           f"markers-stripped={strike_stats['marker']}")
+    print(f"restored listings  : {restore_stats.get('total', 0)} "
+          f"{dict(sorted((k, v) for k, v in restore_stats.items() if k != 'total'))}")
     print(f"rejoined listings  : {rejoin_stats.get('total', 0)} "
           f"{dict(sorted((k, v) for k, v in rejoin_stats.items() if k != 'total'))}")
     print(f"fsharp bar indent  : {indent_stats.get('total', 0)} "

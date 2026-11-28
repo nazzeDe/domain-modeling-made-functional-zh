@@ -12,7 +12,19 @@ from __future__ import annotations
 import re
 import shutil
 import sys
+from collections.abc import Callable
 from pathlib import Path
+
+from book_data import (
+    FOOTNOTE_BACKFILL,
+    LISTING_RESTORES,
+    OCR_ENTRY_SPLITS,
+    PAGE_TO_CHAPTER,
+    PHRASE_FIXES,
+    SPACED_BADGES,
+    STRIKE_OPS,
+    TITLE_FIXES,
+)
 
 PROJECT = Path(__file__).resolve().parents[1]
 SOURCE_DIR = PROJECT.parent / "book_source_temp"
@@ -225,578 +237,12 @@ def fix_fsharp_bar_indent(
     return out
 
 
-# 有 9 处清单被 PDF 排版拍成了"列表项 + 半截围栏"：代码行被切成加粗关键词、
-# 斜体、行内代码，两侧各挂半个围栏。复原文本逐行取自英文原版 PDF 的等宽字体
-# 区域（DejaVuSansMono，缩进由 x 偏移 / 4.69pt 推出），不是靠去标记猜的。
-# 签名（首行/末行）匹配不到、或命中数不等于本表条数，就退出，绝不静默跳过。
-LISTING_RESTORES = [
-    dict(
-        file="ch04.md",
-        first='- **`let`** `printQuantity aOrderQty =` **`match`** `aOrderQty` **`with`**',
-        last='- `| KilogramQuantity kgQty -> printfn` _`"%g kg"`_ `kgQty`',
-        close_fence=False,
-        check='printfn "%g kg" kgQty',
-        body="""
-```fsharp
-let printQuantity aOrderQty =
-  match aOrderQty with
-  | UnitQuantity uQty ->
-    printfn "%i units" uQty
-  | KilogramQuantity kgQty ->
-    printfn "%g kg" kgQty
-```
-""",
-    ),
-    dict(
-        file="ch09.md",
-        first="- **`let`** `toCustomerInfo (customer:UnvalidatedCustomerInfo) : CustomerInfo =`",
-        last="customerInfo",
-        close_fence=True,
-        check='let emailAddress = customer.EmailAddress |> EmailAddress.create',
-        body="""
-```fsharp
-let toCustomerInfo (customer:UnvalidatedCustomerInfo) : CustomerInfo =
-  // create the various CustomerInfo properties
-  // and throw exceptions if invalid
-  let firstName = customer.FirstName |> String50.create
-  let lastName = customer.LastName |> String50.create
-  let emailAddress = customer.EmailAddress |> EmailAddress.create
-  // create a PersonalName
-  let name : PersonalName = {
-    FirstName = firstName
-    LastName = lastName
-    }
-  // create a CustomerInfo
-  let customerInfo : CustomerInfo = {
-    Name = name
-    EmailAddress = emailAddress
-    }
-  // ... and return it
-  customerInfo
-```
-""",
-    ),
-    dict(
-        file="ch09.md",
-        first="- **`let`** `toProductCode (checkProductCodeExists:CheckProductCodeExists) productCode =`",
-        last="|> checkProduct",
-        close_fence=True,
-        check='predicateToPassthru errorMsg checkProductCodeExists productCode',
-        body="""
-```fsharp
-let toProductCode (checkProductCodeExists:CheckProductCodeExists) productCode =
-  // create a local ProductCode -> ProductCode function
-  // suitable for using in a pipeline
-  let checkProduct productCode =
-    let errorMsg = sprintf "Invalid: %A" productCode
-    predicateToPassthru errorMsg checkProductCodeExists productCode
-  // assemble the pipeline
-  productCode
-  |> ProductCode.create
-  |> checkProduct
-```
-""",
-    ),
-    dict(
-        file="ch09.md",
-        first="- _`/// Transform a ValidatedOrderLine to a PricedOrderLine`_",
-        last="}",
-        close_fence=True,
-        check='LinePrice = linePrice',
-        body="""
-```fsharp
-/// Transform a ValidatedOrderLine to a PricedOrderLine
-let toPricedOrderLine getProductPrice (line:ValidatedOrderLine) : PricedOrderLine =
-  let qty = line.Quantity |> OrderQuantity.value
-  let price = line.ProductCode |> getProductPrice
-  let linePrice = price |> Price.multiply qty
-  {
-    OrderLineId = line.OrderLineId
-    ProductCode = line.ProductCode
-    Quantity = line.Quantity
-    LinePrice = linePrice
-    }
-```
-""",
-    ),
-    dict(
-        file="ch10.md",
-        nth=1,  # 这一行清单在章内出现两次（第一处是 throw 版），取第二处
-        first="- **`let`** `validateOrder unvalidatedOrder =`",
-        last="// etc",
-        close_fence=True,
-        # 伪代码（"..." 与 "or return Error" 都是散文式占位），裸围栏，不标 fsharp
-        check='| ?: AuthenticationException -> Error "bad credentials"',
-        body="""
-```
-let validateOrder unvalidatedOrder =
-  let orderIdResult = ... create order id (or return Error)
-  if orderIdResult is Error then
-    return
-  let customerInfoResult = ... create name (or return Error)
-  if customerInfoResult is Error then
-    return
-  try
-    let shippingAddressResult = ... create valid address (or return Error)
-    if shippingAddress is Error then
-      return
-    // ...
-  with
-  | ?: TimeoutException -> Error "service timed out"
-  | ?: AuthenticationException -> Error "bad credentials"
-  // etc
-```
-""",
-    ),
-    dict(
-        file="ch10.md",
-        first="- **`let`** `functionAWithFruitError input = input`",
-        last="- `|> Result.mapError AppleErrorCase`",
-        close_fence=False,
-        check='|> Result.mapError AppleErrorCase',
-        body="""
-```fsharp
-let functionAWithFruitError input =
-  input
-  |> functionA
-  |> Result.mapError AppleErrorCase
-```
-""",
-    ),
-    dict(
-        file="ch10.md",
-        first="- _`// type of functionA`_",
-        last="// type of functionAWithFruitError Apple -> Result<Bananas,FruitError>",
-        close_fence=True,
-        check='// type of functionAWithFruitError',
-        body="""
-```fsharp
-// type of functionA
-Apple -> Result<Bananas,AppleError>
-// type of functionAWithFruitError
-Apple -> Result<Bananas,FruitError>
-```
-""",
-    ),
-    dict(
-        file="ch12.md",
-        first="- _`// do first call`_ `markAsFullyPaid connection invoiceId`",
-        last="| Ok _ -> ...",
-        close_fence=True,
-        check='unmarkAsFullyPaid connection invoiceId',
-        body="""
-```fsharp
-// do first call
-markAsFullyPaid connection invoiceId
-// do second call
-let result = markPaymentCompleted connection paymentId
-// if second call fails, do compensating transaction
-match result with
-| Error err ->
-  // compensate for error
-  unmarkAsFullyPaid connection invoiceId
-| Ok _ -> ...
-```
-""",
-    ),
-    dict(
-        file="ch13.md",
-        first='- **`let`** `(|UsLocalState|UsRemoteState|International|) address =` '
-              '**`if`** `address.Country =` _`"US"`_ **`then match`** `address.State` **`with`**',
-        last="International",
-        close_fence=True,
-        # 脚注定义行留在原位（mdBook 在页尾渲染定义，位置不影响输出）
-        check='| "CA" | "OR" | "AZ" | "NV" ->',
-        body="""
-[^1]: <https://docs.microsoft.com/en-us/dotnet/fsharp/language-reference/active-patterns>
-
-```fsharp
-let (|UsLocalState|UsRemoteState|International|) address =
-  if address.Country = "US" then
-    match address.State with
-    | "CA" | "OR" | "AZ" | "NV" ->
-      UsLocalState
-    | _ ->
-      UsRemoteState
-  else
-    International
-```
-""",
-    ),
-    # ---- 第七轮：剩余 17 个被拍成列表项的清单（同一病因，PDF 印刷页：119/202/218/240/265/267/285）----
-    dict(
-        file="ch06.md",
-        first="`type` `CustomerEmail =`",
-        last="- `| Verified` **`of`** `EmailAddress`",
-        close_fence=False,
-        check="| Verified of EmailAddress",
-        body="""
-```fsharp
-type CustomerEmail =
-  | Unverified of EmailAddress
-  | Verified of EmailAddress
-```
-""",
-    ),
-    dict(
-        file="ch06.md",
-        # 上一个规则吃掉第一处后，这里自动命中第二处
-        first="`type` `CustomerEmail =`",
-        last="- `| Verified` **`of`** `VerifiedEmailAddress` "
-             "_`// different from normal EmailAddress`_",
-        close_fence=False,
-        check="VerifiedEmailAddress",
-        body="""
-```fsharp
-type CustomerEmail =
-  | Unverified of EmailAddress
-  | Verified of VerifiedEmailAddress  // different from normal EmailAddress
-```
-""",
-    ),
-    dict(
-        file="ch10.md",
-        first="- **`let`** `validateOrder unvalidatedOrder =`",
-        last="- **`let`** `shippingAddress = ... create` **`and`** "
-             "`validate shippingAddress...` _`// etc`_",
-        close_fence=False,
-        check="(or throw exception)",
-        body="""
-```fsharp
-let validateOrder unvalidatedOrder =
-  let orderId = ... create order id (or throw exception)
-  let customerInfo = ... create info (or throw exception)
-  let shippingAddress = ... create and validate shippingAddress...
-  // etc
-```
-""",
-    ),
-    dict(
-        file="ch10.md",
-        first="- **`let`** `placeOrder unvalidatedOrder = result {` **`let`** "
-              "`! validatedOrder = validateOrder unvalidatedOrder` **`let`** "
-              "`! pricedOrder = priceOrder validatedOrder`",
-        last="}",
-        close_fence=True,
-        check="let! pricedOrder = priceOrder validatedOrder",
-        body="""
-```fsharp
-let placeOrder unvalidatedOrder = result {
-  let! validatedOrder = validateOrder unvalidatedOrder
-  let! pricedOrder = priceOrder validatedOrder
-  ...
-  return ...
-  }
-```
-""",
-    ),
-    dict(
-        file="ch11.md",
-        # 整份清单被压成一行列表项，替换这一行即可
-        single=True,
-        first="- **`let`** `nameDtoFromDomain (name:Name) :NameDto =` **`let`** "
-              "`first = name.First |> String50.value` **`let`** "
-              "`last = name.Last |> String50.value {First=first; Last=last}`",
-        close_fence=False,
-        check="nameDtoFromDomain (name:Name) :NameDto =",
-        body="""
-```fsharp
-let nameDtoFromDomain (name:Name) :NameDto =
-    let first = name.First |> String50.value
-    let last = name.Last |> String50.value
-    {First=first; Last=last}
-```
-""",
-    ),
-    dict(
-        file="ch12.md",
-        first="- **`let`** `convertSingleDbRecord tableName idValue records toDomain =` "
-              "**`match`** `records` **`with`**",
-        last="- **`let`** `msg = sprintf` _`\"Multiple records found. Table=%s Id=%A\"`_ "
-             "`tableName idValue raise (DatabaseError msg)`",
-        close_fence=False,
-        check="| [dbRecord] ->",
-        body="""
-```fsharp
-let convertSingleDbRecord tableName idValue records toDomain =
-  match records with
-  // none found
-  | [] ->
-    let msg = sprintf "Not found. Table=%s Id=%A" tableName idValue
-    Error msg // return a Result
-  // exactly one found
-  | [dbRecord] ->
-    dbRecord
-    |> toDomain
-    |> Ok // return a Result
-  // more than one found?
-  | _ ->
-    let msg = sprintf "Multiple records found. Table=%s Id=%A" tableName idValue
-    raise (DatabaseError msg)
-```
-""",
-    ),
-    dict(
-        file="ch12.md",
-        first="- **`let`** `readOneCustomer (productionConnection:SqlConnection) "
-              "(CustomerId customerId) =` **`use`** `cmd =` **`new`** "
-              "`ReadOneCustomer(productionConnection)` **`let`** "
-              "`tableName =` _`\"Customer\"`_",
-        last="convertSingleDbRecord tableName customerId records toDomain",
-        close_fence=True,
-        check="convertSingleDbRecord tableName customerId records toDomain",
-        body="""
-```fsharp
-let readOneCustomer (productionConnection:SqlConnection) (CustomerId customerId) =
-  use cmd = new ReadOneCustomer(productionConnection)
-  let tableName = "Customer"
-  let records = cmd.Execute(customerId = customerId) |> Seq.toList
-  convertSingleDbRecord tableName customerId records toDomain
-```
-""",
-    ),
-    dict(
-        file="ch12.md",
-        first="- **`let`** `readOneContact (productionConnection:SqlConnection) "
-              "(ContactId contactId) =` **`use`** `cmd =` **`new`** "
-              "`ReadOneContact(productionConnection)` **`let`** "
-              "`tableName =` _`\"ContactInfo\"`_",
-        last="convertSingleDbRecord tableName contactId records toDomain",
-        close_fence=True,
-        check="convertSingleDbRecord tableName contactId records toDomain",
-        body="""
-```fsharp
-let readOneContact (productionConnection:SqlConnection) (ContactId contactId) =
-  use cmd = new ReadOneContact(productionConnection)
-  let tableName = "ContactInfo"
-  let records = cmd.Execute(contactId = contactId) |> Seq.toList
-  convertSingleDbRecord tableName contactId records toDomain
-```
-""",
-    ),
-    dict(
-        file="ch13.md",
-        first="`type` `PlaceOrderEvent =`",
-        last="- `| AcknowledgmentSent` **`of`** `OrderAcknowledgmentSent`",
-        close_fence=False,
-        check="| AcknowledgmentSent of OrderAcknowledgmentSent",
-        body="""
-```fsharp
-type PlaceOrderEvent =
-  | ShippableOrderPlaced of ShippableOrderPlaced
-  | BillableOrderPlaced of BillableOrderPlaced
-  | AcknowledgmentSent of OrderAcknowledgmentSent
-```
-""",
-    ),
-    # 顺手修：这一块在 PDF 里是正常缩进的清单，导出时丢掉了所有缩进、并把
-    # `readOneCustomer ... =` 与 `// create the command ...` / `use cmd = ...` 拼成一行。
-    # 该块本身已在 ```fsharp 围栏内，所以 body 不带围栏。
-    dict(
-        file="ch12.md",
-        first="type DbReadError =",
-        last="raise (DatabaseError msg)",
-        close_fence=False,
-        check="| MissingRecord of string",
-        body="""
-type DbReadError =
-  | InvalidRecord of string
-  | MissingRecord of string
-
-let readOneCustomer (productionConnection:SqlConnection) (CustomerId customerId) =
-  // create the command by instantiating the type we defined earlier
-  use cmd = new ReadOneCustomer(productionConnection)
-  // execute the command
-  let records = cmd.Execute(customerId = customerId) |> Seq.toList
-  // handle the possible cases
-  match records with
-  // none found
-  | [] ->
-    let msg = sprintf "Not found. CustomerId=%A" customerId
-    Error (MissingRecord msg) // return a Result
-  // exactly one found
-  | [dbCustomer] ->
-    dbCustomer
-    |> toDomain
-    |> Result.mapError InvalidRecord
-  // more than one found?
-  | _ ->
-    let msg = sprintf "Multiple records found for CustomerId=%A" customerId
-    raise (DatabaseError msg)
-""",
-    ),
-    # 顺手修：同一页（PDF p218）上 priceOrder 的 4 行清单被压成一行，还断成 `let !`。
-    dict(
-        file="ch10.md",
-        single=True,
-        first="let priceOrder input = result { let ! pricedOrder = ... return pricedOrder }",
-        close_fence=False,
-        check="let! pricedOrder = ...",
-        body="""
-let priceOrder input = result {
-  let! pricedOrder = ...
-  return pricedOrder
-  }
-""",
-    ),
-    # PDF p116：`| Ok uQty ->` 分支的 3 条语句被压成一行。
-    dict(
-        file="ch06.md",
-        single=True,
-        first='printfn "Success. Value is %A" uQty let innerValue = UnitQuantity.value uQty printfn "innerValue is %i" innerValue',
-        close_fence=False,
-        check='printfn "innerValue is %i" innerValue',
-        body="""
-  printfn "Success. Value is %A" uQty
-  let innerValue = UnitQuantity.value uQty
-  printfn "innerValue is %i" innerValue
-""",
-    ),
-    # PDF p136：addItem 的分支、注释和表达式被拍平成两三行。
-    dict(
-        file="ch07.md",
-        first="let addItem cart item =",
-        last="// ignore cart",
-        close_fence=False,
-        check="ActiveCart {UnpaidItems = item :: existingItems}",
-        body="""
-let addItem cart item =
-  match cart with
-  | EmptyCart ->
-    // create a new active cart with one item
-    ActiveCart {UnpaidItems=[item]}
-  | ActiveCart {UnpaidItems=existingItems} ->
-    // create a new ActiveCart with the item added
-    ActiveCart {UnpaidItems = item :: existingItems}
-  | PaidCart _ ->
-    // ignore
-    cart
-""",
-    ),
-    # PDF p137：makePayment 的 ActiveCart 分支同样被拍平。
-    dict(
-        file="ch07.md",
-        first="let makePayment cart payment =",
-        last="| PaidCart _ -> // ignore cart",
-        close_fence=False,
-        check="PaidCart {PaidItems = existingItems; Payment=payment}",
-        body="""
-let makePayment cart payment =
-  match cart with
-  | EmptyCart ->
-    // ignore
-    cart
-  | ActiveCart {UnpaidItems=existingItems} ->
-    // create a new PaidCart with the payment
-    PaidCart {PaidItems = existingItems; Payment=payment}
-  | PaidCart _ ->
-    // ignore
-    cart
-""",
-    ),
-    # PDF p144（印刷页 130）：依赖/输入/输出那一串箭头被拍成一行。
-    dict(
-        file="ch09.md",
-        first="type CheckAddressExists =",
-        last="CheckProductCodeExists // dependency -> CheckAddressExists // AsyncResult dependency -> UnvalidatedOrder // input -> AsyncResult<ValidatedOrder,ValidationError list > // output",
-        close_fence=False,
-        check="-> AsyncResult<ValidatedOrder,ValidationError list>  // output",
-        body="""
-type CheckAddressExists =
-  UnvalidatedAddress -> AsyncResult<CheckedAddress,AddressValidationError>
-type ValidateOrder =
-  CheckProductCodeExists    // dependency
-  -> CheckAddressExists     // AsyncResult dependency
-  -> UnvalidatedOrder       // input
-  -> AsyncResult<ValidatedOrder,ValidationError list>  // output
-""",
-    ),
-    # PDF p195（印刷页 181）：`UnvalidatedAddress -> CheckedAddress` 丢了缩进。
-    dict(
-        file="ch09.md",
-        single=True,
-        first="UnvalidatedAddress -> CheckedAddress",
-        close_fence=False,
-        check="  UnvalidatedAddress -> CheckedAddress",
-        body="""
-  UnvalidatedAddress -> CheckedAddress
-""",
-    ),
-    # PDF p195（印刷页 181）：去掉 AsyncResult 之后的 ValidateOrder 箭头也压成了一行。
-    dict(
-        file="ch09.md",
-        single=True,
-        first="CheckProductCodeExists // dependency -> CheckAddressExists // dependency -> UnvalidatedOrder // input -> ValidatedOrder // output",
-        close_fence=False,
-        check="-> ValidatedOrder        // output",
-        body="""
-  CheckProductCodeExists    // dependency
-  -> CheckAddressExists     // dependency
-  -> UnvalidatedOrder       // input
-  -> ValidatedOrder         // output
-""",
-    ),
-    # PDF p189–190（印刷页 175–176）：组合根清单被页面切断，前半段还压成了两行；
-    # 中间夹着一条脚注定义（[^1]: suave.io），复原时仍放回围栏之后。
-    dict(
-        file="ch09.md",
-        first="let app : WebPart =",
-        last="// set up the routing",
-        close_fence=False,
-        extend_to_fence=True,
-        check=">=> postEvents       // post the events onto queues",
-        body="""
-```fsharp
-let app : WebPart =
-  // set up the services used by the workflow
-  let checkProductExists = ...
-  let checkAddressExists = ...
-  let getProductPrice = ...
-  let createOrderAcknowledgmentLetter = ...
-  let sendOrderAcknowledgment = ...
-  let toHttpResponse = ...
-  // set up the "placeOrder" workflow
-  // by partially applying the services to it
-  let placeOrder =
-    placeOrder
-      checkProductExists
-      checkAddressExists
-      getProductPrice
-      createOrderAcknowledgmentLetter
-      sendOrderAcknowledgment
-  // set up the other workflows
-  let changeOrder = ...
-  let cancelOrder = ...
-  // set up the routing
-  choose
-    [ POST >=> choose
-      [ path "/placeOrder"
-          >=> deserializeOrder // convert JSON to UnvalidatedOrder
-          >=> placeOrder       // do the workflow
-          >=> postEvents       // post the events onto queues
-          >=> toHttpResponse   // return 200/400/etc based on the output
-        path "/changeOrder"
-          >=> ...
-        path "/cancelOrder"
-          >=> ...
-      ]
-    ]
-```
-
-[^1]: <https://suave.io/>
-""",
-    ),
-]
-
-
 def _find_listing_span(lines: list[str], rule: dict) -> tuple[int, int]:
     first = rule["first"]
     hits = [i for i, ln in enumerate(lines) if ln.strip() == first]
-    nth = rule.get("nth", 0)
+    nth = rule.get("nth", 0)  # 同一行清单在章内出现多次时，指定取第几处（1-based 参数）
     if len(hits) <= nth:
-        raise SystemExit(
-            f"[restore] {rule['file']}: 找不到清单起点（第 {nth + 1} 次出现）：{first}"
-        )
+        raise SystemExit(f"[restore] {rule['file']}: 找不到清单起点（第 {nth + 1} 次出现）：{first}")
     start = hits[nth]
     if rule.get("single"):
         return start, start
@@ -807,7 +253,7 @@ def _find_listing_span(lines: list[str], rule: dict) -> tuple[int, int]:
             break
     if end is None:
         raise SystemExit(f"[restore] {rule['file']}: 找不到清单终点：{rule['last']}")
-    if rule["close_fence"]:
+    if rule.get("close_fence"):
         k = end + 1
         while k < len(lines) and lines[k].strip() != "```":
             k += 1
@@ -834,11 +280,8 @@ def restore_flattened_listings(
     body: list[str], fname: str, stats: dict[str, int]
 ) -> list[str]:
     """把被拍成列表项的清单收回一个围栏块（必须在 convert_footnotes 之后跑）。"""
-    rules = [r for r in LISTING_RESTORES if r["file"] == fname]
-    if not rules:
-        return body
     out = body[:]
-    for rule in rules:
+    for rule in LISTING_RESTORES.get(fname, ()):
         start, end = _find_listing_span(out, rule)
         out[start:end + 1] = rule["body"].strip("\n").split("\n")
         stats[fname] = stats.get(fname, 0) + 1
@@ -885,27 +328,6 @@ def escape_outside_fences(lines: list[str]) -> list[str]:
     return out
 
 
-# ---------------------------------------------------------------- 页码交叉引用
-#
-# 印刷页码 → 章。出处：英文原书 PDF（Domain Modeling Made Functional.pdf）的
-# 页脚页码逐页解析，与正文 76 处"第 N 页"全部对应（76/76 命中）；另有 8 处
-# 书中自述（如"第 10 章……第 191 页"）交叉验证无误。
-PAGE_TO_CHAPTER = {
-    **{p: 1 for p in range(3, 25)},
-    **{p: 2 for p in range(25, 43)},
-    **{p: 3 for p in range(43, 59)},
-    **{p: 4 for p in range(59, 77)},
-    **{p: 5 for p in range(77, 103)},
-    **{p: 6 for p in range(103, 119)},
-    **{p: 7 for p in range(119, 147)},
-    **{p: 8 for p in range(147, 161)},
-    **{p: 9 for p in range(161, 191)},
-    **{p: 10 for p in range(191, 221)},
-    **{p: 11 for p in range(221, 239)},
-    **{p: 12 for p in range(239, 265)},
-    **{p: 13 for p in range(265, 285)},
-}
-
 PAGE_NO = re.compile(r"第\s*(\d+)\s*页")
 # 后面紧跟（8 字以内）出现"图"的，是图引用
 FIGURE_REF = re.compile(r"第\s*(\d+)\s*页(?=[^，。；：\n]{0,8}?图)")
@@ -923,47 +345,6 @@ def ch_link(n: int) -> str:
     return f"[第 {n} 章](ch{n:02d}.md)"
 
 
-# 机械替换会让这些句子读着别扭，或章名与实际 H1 不一致；只对本来就要改的行生效。
-# 章名以 src/chXX.md 的 H1 为准（实现：组合成管道 / 演进设计并保持整洁 …）。
-TITLE_FIXES = {
-    "ch01.md": [("第13章*让设计演进并保持整洁*", "第 13 章*演进设计并保持整洁*")],
-    "ch09.md": [("第7章*用管道为工作流建模*", "第 7 章*将工作流建模为管道*")],
-    "ch08.md": [("第 9 章*实现：组合管道*", "第 9 章*实现：组合成管道*")],
-    "ch03.md": [
-        ("《实现》一章", "第 9 章*实现：组合成管道*"),
-        ("《演进设计》一章", "第 13 章*演进设计并保持整洁*"),
-    ],
-    "ch07.md": [("“实现”一章", "第 9 章*实现：组合成管道*")],
-}
-PHRASE_FIXES = {
-    "ch01.md": [
-        (
-            "第 10 章*实现：处理错误*，我们会看到",
-            "第 10 章*实现：处理错误*中，我们会看到",
-        )
-    ],
-    "ch07.md": [("[第 3 章](ch03.md)洋葱架构的", "[第 3 章](ch03.md)中洋葱架构的")],
-    "ch02.md": [
-        (
-            "[第 12 章](ch12.md)关于持久化的章节中",
-            "讲到持久化的[第 12 章](ch12.md)中",
-        )
-    ],
-    "ch03.md": [
-        (
-            "[第 2 章](ch02.md)原来的工作流示意图",
-            "[第 2 章](ch02.md)中原来的工作流示意图",
-        )
-    ],
-    "ch05.md": [("*领域中的完整性与一致性*，进一步", "*领域中的完整性与一致性*中进一步")],
-    "ch10.md": [("*全函数*（参见*全函数*）", "*全函数*")],
-}
-
-
-def _note(stats: dict[str, int], kind: str) -> None:
-    stats[kind] += 1
-
-
 def _fix_line(line: str, current: int, fname: str, stats: dict[str, int]) -> str:
     def target(page: str) -> int | None:
         return PAGE_TO_CHAPTER.get(int(page))
@@ -972,14 +353,14 @@ def _fix_line(line: str, current: int, fname: str, stats: dict[str, int]) -> str
         ch = target(m.group(1))
         if ch is None:
             return m.group(0)
-        _note(stats, "figure")
+        stats["figure"] += 1
         return "本章" if ch == current else ch_link(ch)
 
     line = FIGURE_REF.sub(sub_figure, line)
     if NAMED_CHAPTER.search(line):
         hits = len(PAGE_NO.findall(line))
         for _ in range(hits):
-            _note(stats, "chapter")
+            stats["chapter"] += 1
         line = re.sub(r"[（(]\s*(?:见|参见)?\s*第\s*\d+\s*页\s*[）)]", "", line)
         line = re.sub(r"[，,]\s*(?:见|参见)?\s*第\s*\d+\s*页", "", line)
         line = re.sub(r"第\s*\d+\s*页的", "", line)
@@ -987,7 +368,7 @@ def _fix_line(line: str, current: int, fname: str, stats: dict[str, int]) -> str
     elif NAMED_SECTION.search(line):
         hits = len(PAGE_NO.findall(line))
         for _ in range(hits):
-            _note(stats, "section")
+            stats["section"] += 1
         line = re.sub(r"[，,]\s*(?:见|参见)\s*第\s*\d+\s*页", "", line)
         line = re.sub(r"[，,]\s*第\s*\d+\s*页", "", line)
         line = re.sub(r"[（(]\s*(?:见|参见)?\s*第\s*\d+\s*页\s*[）)]", "", line)
@@ -998,7 +379,7 @@ def _fix_line(line: str, current: int, fname: str, stats: dict[str, int]) -> str
             ch = target(m.group(1))
             if ch is None:
                 return m.group(0)
-            _note(stats, "plain")
+            stats["plain"] += 1
             return "本章" if ch == current else ch_link(ch)
 
         line = PAGE_NO.sub(sub_plain, line)
@@ -1008,32 +389,6 @@ def _fix_line(line: str, current: int, fname: str, stats: dict[str, int]) -> str
     for old, new in PHRASE_FIXES.get(fname, ()):
         line = line.replace(old, new)
     return line
-
-
-# PDF 插图里的铁轨/横线是矢量矩形，压在图注文字的 bbox 上，pymupdf4llm 把它
-# 误判成 Strikethrough，于是把图注拆成 ~~…~~ 碎片塞进正文（PDF 的 StrikeOut
-# 注解数为 0，不是真的删除线）。按内容签名定点清理：签名对不上就直接失败，
-# 免得源文件一变就静默漏掉；其余行只做通用防御，剥标记留文字。
-STRIKE_OPS: dict[str, list[tuple[str, str | None]]] = {
-    "ch04.md": [
-        ("~~<mark>变</mark>~~ ~~<mark>换</mark>~~", None),  # 图注碎片，PNG -0072-01 紧随其后
-        ("有效输入的集合 ~~函数~~", None),  # 同一张图，PNG -0074-02/03 覆盖
-    ],
-    "ch08.md": [
-        ("~~底层~~ ~~<mark>操作</mark>~~", None),  # PNG -0166-02
-    ],
-    "ch13.md": [
-        # 这一页的图是纯矢量、没导出 PNG（见 assets/images），碎片行直接换成这张图 +
-        # 一句说明；说明只复述上下文已有的关系，不新增说法。
-        (
-            "~~变~~ 换后的工作流",
-            "![工作流函数 → 营业时间限定的变换器 → 变换后的工作流函数]"
-            "(images/ch13-transformer-diagram.png)\n\n"
-            "营业时间限定的变换器把工作流函数包装成变换后的工作流函数，"
-            "非营业时间调用会报错。",
-        ),
-    ],
-}
 
 
 def strip_strike_debris(
@@ -1092,43 +447,16 @@ DEF_NOTE = re.compile(r"^\s*注\s*(\d+)\s*[：:]\s*(\S+)\s*$")
 DEF_LIST = re.compile(r"^\s*(\d+)\.\s+(https?://\S+)\s*$")
 URL_TAIL = re.compile(r"[，。、；;）)\s]+$")
 
-# 本章有角标、译文里却没有 URL 的注释。URL 全部来自英文原书 PDF 页脚
-# （pymupdf 逐页抠取，见报告），其中 ch10:1 与 ch13:2 是规格里漏数的两条。
-FOOTNOTE_BACKFILL: dict[str, dict[int, str]] = {
-    "foreword.md": {1: "https://pragprog.com/titles/swdddf/source_code"},
-    "ch03.md": {
-        2: "https://www.martinfowler.com/bliki/MicroservicePremium.html",
-        6: "https://www.infoq.com/articles/consumer-driven-contracts",
-    },
-    "ch06.md": {
-        1: "https://fsprojects.github.io/FSharpx.Collections/",
-        2: "http://www.enterpriseintegrationpatterns.com/ramblings/18_starbucks.html",
-    },
-    "ch10.md": {
-        1: "https://fsharpforfunandprofit.com/posts/elevated-world-4/",
-        2: "https://fsharpforfunandprofit.com/posts/elevated-world-3/#validation",
-    },
-    "ch12.md": {
-        1: "http://microservices.io/patterns/data/event-sourcing.html",
-        6: "http://fsprojects.github.io/FSharp.Data.SqlClient/",
-    },
-    "ch13.md": {2: "https://en.wikipedia.org/wiki/Buy_one,_get_one_free"},
-}
-
-# 角标与正文之间被空格/逗号隔开的两处，以及 ch13 被排版成孤立列表项的 "- 2)"。
-SPACED_BADGES: dict[str, list[tuple[str, str, int]]] = {
-    "ch03.md": [("*消费者驱动契约* 6", "*消费者驱动契约*[^6]", 6)],
-    "ch13.md": [("*活动模式* 1", "*活动模式*[^1]", 1)],
-}
 CODE_SPLIT = re.compile(r"(`+[^`\n]*?`+)")
 # 裸数字角标：紧跟在非空白字符后，后面是空白/标点；
 # 编号必须在本章定义集合里，否则可能误伤 C4、F# 4.1、add1 之类正文。
 ATTACHED_BADGE = re.compile(r"(?<=[^\s\d])(\d+)(?=[\s。，、）)*（]|$)")
 
 
-def _map_outside_code(line: str, fn: "object") -> str:
+def _map_outside_code(line: str, fn: Callable[[str], str]) -> str:
+    """只对行内代码以外的片段应用 fn。"""
     parts = CODE_SPLIT.split(line)
-    return "".join(p if i % 2 else fn(p) for i, p in enumerate(parts))  # type: ignore[operator]
+    return "".join(p if i % 2 else fn(p) for i, p in enumerate(parts))
 
 
 def _convert_badges(
@@ -1139,7 +467,7 @@ def _convert_badges(
         if n not in defs:
             return m.group(0)
         refs.add(n)
-        _note(stats, "note_badge")
+        stats["note_badge"] += 1
         return f"[^{n}]"
 
     def sup(m: re.Match[str]) -> str:
@@ -1147,7 +475,7 @@ def _convert_badges(
         if n not in defs:
             return m.group(0)
         refs.add(n)
-        _note(stats, "sup_badge")
+        stats["sup_badge"] += 1
         return f"[^{n}]"
 
     line = _map_outside_code(line, lambda s: re.sub(r"（注\s*(\d+)）", noteref, s))
@@ -1157,7 +485,7 @@ def _convert_badges(
         if old in line:
             line = line.replace(old, new)
             refs.add(n)
-            _note(stats, "bare_badge")
+            stats["bare_badge"] += 1
 
     def attached(text: str) -> str:
         def repl(m: re.Match[str]) -> str:
@@ -1173,7 +501,7 @@ def _convert_badges(
             if text[m.end() : m.end() + 6].startswith(" 是 int"):
                 return m.group(0)  # "例如，1 是 int 类型的成员"
             refs.add(n)
-            _note(stats, "bare_badge")
+            stats["bare_badge"] += 1
             return f"[^{n}]"
 
         return ATTACHED_BADGE.sub(repl, text)
@@ -1183,7 +511,7 @@ def _convert_badges(
 
 def convert_footnotes(
     body: list[str], fname: str, stats: dict[str, int]
-) -> tuple[list[str], dict[int, str]]:
+) -> list[str]:
     defs: dict[int, str] = {}
     out: list[str] = []
     is_def: list[bool] = []
@@ -1194,7 +522,7 @@ def convert_footnotes(
             defs[n] = url
             out.append(f"[^{n}]: <{url}>")
             is_def.append(True)
-            _note(stats, "def")
+            stats["def"] += 1
         else:
             out.append(line)
             is_def.append(False)
@@ -1204,7 +532,7 @@ def convert_footnotes(
             defs[n] = url
             out.append(f"[^{n}]: <{url}>")
             is_def.append(True)
-            _note(stats, "backfill")
+            stats["backfill"] += 1
 
     refs: set[int] = set()
     if fname == "ch13.md":
@@ -1214,7 +542,7 @@ def convert_footnotes(
         is_def = [d for _, d in kept]
         out = [ln.replace("（BOGOF）", "（BOGOF）[^2]") for ln in out]
         refs.add(2)
-        _note(stats, "bare_badge")
+        stats["bare_badge"] += 1
     inside = False
     for i, line in enumerate(out):
         if line.lstrip().startswith("```"):
@@ -1243,7 +571,7 @@ def convert_footnotes(
     labels = sorted(defs)
     if labels != list(range(1, len(labels) + 1)):
         raise SystemExit(f"{fname}: 脚注编号不连续 {labels}")
-    return out, defs
+    return out
 
 
 def split_sections(lines: list[str]) -> list[tuple[str, int, int]]:
@@ -1264,15 +592,6 @@ def split_sections(lines: list[str]) -> list[tuple[str, int, int]]:
     return sections
 
 
-# OCR 把两条索引粘在同一行时补回断行（页码也归属后一条）。
-OCR_ENTRY_SPLITS = {
-    "I/O（输入/输出），*参见*输入/输出（I/O） 标识": [
-        "I/O（输入/输出），*参见*输入/输出（I/O）",
-        "标识",
-    ],
-}
-
-
 def strip_page_refs(text: str) -> list[str]:
     """删掉索引行里的页码，按原分隔拆成词条列表。"""
     marked = PAGE_REF.sub("\x00", text).replace("；", "\x00").replace(";", "\x00")
@@ -1286,8 +605,7 @@ def strip_page_refs(text: str) -> list[str]:
     return out
 
 
-def build_index(lines: list[str], start: int, end: int) -> tuple[list[str], dict[str, int]]:
-    stats = {"groups": 0, "entries": 0, "dropped_pages": 0, "dupes": 0, "empty_groups": 0}
+def build_index(lines: list[str], start: int, end: int) -> list[str]:
     # 索引止于致谢/广告页
     body = lines[start:end]
     for i, ln in enumerate(body):
@@ -1304,7 +622,6 @@ def build_index(lines: list[str], start: int, end: int) -> tuple[list[str], dict
         if group is None:
             return
         if not entries:
-            stats["empty_groups"] += 1
             return
         out.append(f"## {group}")
         out.append("")
@@ -1317,7 +634,6 @@ def build_index(lines: list[str], start: int, end: int) -> tuple[list[str], dict
         if line.startswith("## "):
             flush()
             heading = PAGE_REF.sub("", line[3:]).strip(" ，,、；;：")
-            stats["groups"] += 1
             if not heading:
                 group = None
                 continue
@@ -1330,13 +646,107 @@ def build_index(lines: list[str], start: int, end: int) -> tuple[list[str], dict
             continue
         for entry in strip_page_refs(line):
             if entry in seen:
-                stats["dupes"] += 1
                 continue
             seen.add(entry)
             entries.append(entry)
-            stats["entries"] += 1
     flush()
-    return out, stats
+    return out
+
+
+STATS = {
+    "fence": {"opened": 0, "labelled": 0, "bare": 0},
+    "page": {"chapter": 0, "section": 0, "figure": 0, "plain": 0},
+    "fn": {"def": 0, "backfill": 0, "dropped_defs": 0,
+           "note_badge": 0, "sup_badge": 0, "bare_badge": 0},
+    "strike": {"drop": 0, "replace": 0, "marker": 0},
+    "rejoin": {},
+    "indent": {},
+    "restore": {},
+}
+
+
+def render(body: list[str], chapter_no: int | None, fname: str) -> list[str]:
+    """一章的正文：页码 → 围栏语言 → 合并断块 → 缩进 → 转义 → 删除线碎片。
+
+    合并与缩进必须在 escape_outside_fences 之前：夹层碎片要按原字符进围栏。
+    """
+    if chapter_no is not None:
+        body = fix_page_refs(body, chapter_no, fname, STATS["page"])
+    body, fence = add_fence_langs(body)
+    for k, v in fence.items():
+        STATS["fence"][k] += v
+    body = rejoin_split_listings(body, fname, STATS["rejoin"])
+    body = fix_fsharp_bar_indent(body, fname, STATS["indent"])
+    body = escape_outside_fences(body)
+    return strip_strike_debris(body, fname, STATS["strike"])
+
+
+def write_cover(body: list[str]) -> None:
+    # 封面唯一的注释是行内 pragprog 链接，走脚注；定义必须在转义之后再写，
+    # 否则 <…> 会被转义。封面没有自己的一级标题，补一个当页面标题。
+    text = "\n".join(body).strip()
+    text = text.replace(" _https://pragprog.com_", "[^1]").replace("_https://pragprog.com_", "[^1]")
+    (SRC / "cover.md").write_text(
+        "# 领域建模：函数式方法\n\n" + text + "\n\n[^1]: <https://pragprog.com>\n",
+        encoding="utf-8",
+    )
+
+
+def copy_images() -> None:
+    if (SRC / "images").exists():
+        shutil.rmtree(SRC / "images")
+    shutil.copytree(IMAGES, SRC / "images")
+    for extra in sorted(ASSETS.glob("*.png")):
+        shutil.copy2(extra, SRC / "images" / extra.name)
+
+
+def write_summary(chapters: list[tuple[str, str, str]]) -> None:
+    summary = ["# Summary", "", "[封面](cover.md)", "[前言](foreword.md)", ""]
+    parts: list[str] = []
+    for _f, _t, part in chapters:
+        if part and part not in parts:
+            parts.append(part)
+    for part in parts:
+        summary += [f"# {part}", ""]
+        summary += [f"- [{t}]({f})" for f, t, p in chapters if p == part]
+        summary.append("")
+    summary += ["# 索引", "", "[索引](index.md)", ""]
+    (SRC / "SUMMARY.md").write_text("\n".join(summary), encoding="utf-8")
+
+
+def write_page_report(chapters: list[tuple[str, str, str]]) -> list[str]:
+    """把 src 里残留的"第 N 页"逐条记进 page_refs.txt（只报告不改）。"""
+    report: list[str] = []
+    for fname, _t, _p in chapters + [("foreword.md", "前言", "")]:
+        for i, ln in enumerate((SRC / fname).read_text(encoding="utf-8").splitlines(), 1):
+            for m in re.finditer(r"[^。；\n]*第\s*\d+\s*页[^。；\n]*", ln):
+                if snippet := m.group(0).strip():
+                    report.append(f"{fname}:{i}: {snippet}")
+    REPORT.write_text("\n".join(report) + "\n", encoding="utf-8")
+    return report
+
+
+def print_stats(n_lines: int, n_sections: int, chapters: list, index_lines: list[str], report: list) -> None:
+    fence, page, fn = STATS["fence"], STATS["page"], STATS["fn"]
+    print(f"source lines       : {n_lines}")
+    print(f"h1 sections        : {n_sections}")
+    print(f"chapter files      : {len(chapters)} + cover/foreword/index = {len(chapters) + 3}")
+    print(f"parts              : {sorted({p for _f, _t, p in chapters if p})}")
+    print(f"fences opened      : {fence['opened']} labelled={fence['labelled']} bare={fence['bare']}")
+    print(f"images copied      : {len(list((SRC / 'images').iterdir()))}")
+    print(f"index groups/items : {sum(1 for l in index_lines if l.startswith('## '))} / "
+          f"{sum(1 for l in index_lines if l.startswith('- '))}")
+    print(f"page refs reported : {len(report)} residual -> {REPORT.relative_to(PROJECT)}")
+    print(f"page refs fixed    : {page}")
+    print(f"footnotes          : defs={fn['def']} backfill={fn['backfill']} cover=1 "
+          f"dropped={fn['dropped_defs']}")
+    print(f"footnote badges    : attached={fn['bare_badge']} note={fn['note_badge']} sup={fn['sup_badge']}")
+    print(f"strike debris      : drop={STATS['strike']['drop']} replace={STATS['strike']['replace']} "
+          f"markers-stripped={STATS['strike']['marker']}")
+    for label, key in (("restored listings", "restore"), ("rejoined listings", "rejoin"),
+                       ("fsharp bar indent", "indent")):
+        per_file = {k: v for k, v in sorted(STATS[key].items()) if k != "total"}
+        print(f"{label:<19}: {STATS[key].get('total', 0)} {per_file}")
 
 
 def main() -> int:
@@ -1344,148 +754,49 @@ def main() -> int:
     sections = split_sections(lines)
     SRC.mkdir(parents=True, exist_ok=True)
 
-    part_of: dict[str, str] = {}
     current_part = ""
     chapters: list[tuple[str, str, str]] = []  # (file, title, part)
-    others: list[tuple[str, str]] = []  # (file, title) 非章
     index_lines: list[str] = []
-    report: list[str] = []
-    fence_stats = {"opened": 0, "labelled": 0, "bare": 0}
-    page_stats = {"chapter": 0, "section": 0, "figure": 0, "plain": 0}
-    fn_stats = {"def": 0, "backfill": 0, "dropped_defs": 0,
-                "note_badge": 0, "sup_badge": 0, "bare_badge": 0}
-    cov_stats = {"def": 0}
-    strike_stats = {"drop": 0, "replace": 0, "marker": 0}
-    rejoin_stats: dict[str, int] = {}
-    indent_stats: dict[str, int] = {}
-    restore_stats: dict[str, int] = {}
-
     for title, start, end in sections:
         if title == "索引":
-            index_lines, _istats = build_index(lines, start, end)
-            others.append(("index.md", "索引"))
+            index_lines = build_index(lines, start, end)
             continue
-        part_match = re.match(r"第(.+)部分\s*(.*)", title)
-        if part_match:
+        if re.match(r"第.+部分\s*", title):
             current_part = title
             continue
-        body = lines[start:end]
-        chapter_no = None
-        if title.startswith("第") and "章" in title:
-            chapter_no = int(re.search(r"第(\d+)章", title).group(1))
-            body = fix_page_refs(body, chapter_no, f"ch{chapter_no:02d}.md", page_stats)
-        body, stats = add_fence_langs(body)
-        # 分块合并与缩进修复必须早于 escape_outside_fences：
-        # 夹层碎片要按原字符放进代码围栏，不能先被转义成 &lt; 之类。
-        rejoin_name = (
+        chapter_no = int(re.search(r"第(\d+)章", title).group(1)) if title.startswith("第") and "章" in title else None
+        fname = (
             f"ch{chapter_no:02d}.md" if chapter_no is not None
-            else ("foreword.md" if title == "前言" else "cover.md")
+            else "foreword.md" if title == "前言"
+            else "cover.md"
         )
-        body = rejoin_split_listings(body, rejoin_name, rejoin_stats)
-        body = fix_fsharp_bar_indent(body, rejoin_name, indent_stats)
-        body = escape_outside_fences(body)
-        for k in fence_stats:
-            fence_stats[k] += stats[k]
-        strike_name = (
-            f"ch{chapter_no:02d}.md" if chapter_no is not None
-            else ("foreword.md" if title == "前言" else "")
-        )
-        body = strip_strike_debris(body, strike_name, strike_stats)
-        if title == "前言":
-            others.append(("foreword.md", title))
-            body, _defs = convert_footnotes(body, "foreword.md", fn_stats)
-            text = "\n".join(body).strip() + "\n"
-            (SRC / "foreword.md").write_text(text, encoding="utf-8")
-            continue
-        if chapter_no is not None:
-            fname = f"ch{chapter_no:02d}.md"
-            chapters.append((fname, title, current_part))
-            body, _defs = convert_footnotes(body, fname, fn_stats)
-            body = restore_flattened_listings(body, fname, restore_stats)
-            text = "\n".join(body).strip() + "\n"
-            (SRC / fname).write_text(text, encoding="utf-8")
-            continue
+        body = render(lines[start:end], chapter_no, fname)
         if title == "封面":
-            # 封面唯一的注释是行内的 pragprog 链接，走脚注：
-            # 定义必须在 escape_outside_fences 之后再写，否则 <…> 会被转义。
-            text = "\n".join(body)
-            text = text.replace(" _https://pragprog.com_", "[^1]").replace(
-                "_https://pragprog.com_", "[^1]"
-            )
-            text = text.strip() + "\n\n[^1]: <https://pragprog.com>\n"
-            # 封面没有自己的一级标题，补一个当页面标题
-            text = "# 领域建模：函数式方法\n\n" + text
-            (SRC / "cover.md").write_text(text, encoding="utf-8")
-            others.append(("cover.md", "封面"))
-            cov_stats["def"] += 1
+            write_cover(body)
             continue
-        raise SystemExit(f"未识别的一级标题：{title!r}")
+        if chapter_no is None and title != "前言":
+            raise SystemExit(f"未识别的一级标题：{title!r}")
+        body = convert_footnotes(body, fname, STATS["fn"])
+        if chapter_no is not None:
+            chapters.append((fname, title, current_part))
+            body = restore_flattened_listings(body, fname, STATS["restore"])
+        (SRC / fname).write_text("\n".join(body).strip() + "\n", encoding="utf-8")
 
     (SRC / "index.md").write_text(
         "# 索引\n\n" + "\n".join(index_lines).strip() + "\n", encoding="utf-8"
     )
-
-    if restore_stats.get("total", 0) != len(LISTING_RESTORES):
+    n_rules = sum(map(len, LISTING_RESTORES.values()))
+    if STATS["restore"].get("total", 0) != n_rules:
         raise SystemExit(
-            f"[restore] 只复原了 {restore_stats.get('total', 0)} 处清单，"
-            f"应为 {len(LISTING_RESTORES)} 处"
+            f"[restore] 只复原了 {STATS['restore'].get('total', 0)} 处清单，应为 {n_rules} 处"
         )
-
-    # 图片
-    if (SRC / "images").exists():
-        shutil.rmtree(SRC / "images")
-    shutil.copytree(IMAGES, SRC / "images")
-    if ASSETS.is_dir():
-        for extra_img in sorted(ASSETS.glob("*.png")):
-            shutil.copy2(extra_img, SRC / "images" / extra_img.name)
-
-    # SUMMARY.md
-    summary = ["# Summary", "", "[封面](cover.md)", "[前言](foreword.md)", ""]
-    part_names: list[str] = []
-    for _f, _t, p in chapters:
-        if p and p not in part_names:
-            part_names.append(p)
-    for p in part_names:
-        summary += [f"# {p}", ""]
-        summary += [f"- [{t}]({f})" for f, t, cp in chapters if cp == p]
-        summary.append("")
-    summary += ["# 索引", "", "[索引](index.md)", ""]
-    (SRC / "SUMMARY.md").write_text("\n".join(summary), encoding="utf-8")
-
-    # 页码交叉引用报告（只报告不改）
-    for fname, _t, _p in chapters + [("foreword.md", "前言", "")]:
-        path = SRC / fname
-        for i, ln in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            for m in re.finditer(r"[^。；\n]*第\s*\d+\s*页[^。；\n]*", ln):
-                snippet = m.group(0).strip()
-                if snippet:
-                    report.append(f"{fname}:{i}: {snippet}")
-    REPORT.write_text("\n".join(report) + "\n", encoding="utf-8")
-
-    print(f"source lines       : {len(lines)}")
-    print(f"h1 sections        : {len(sections)}")
-    print(f"chapter files      : {len(chapters)} + cover/foreword/index = {len(chapters) + 3}")
-    print(f"parts              : {part_names}")
-    print(f"fences opened      : {fence_stats['opened']} labelled={fence_stats['labelled']} bare={fence_stats['bare']}")
-    print(f"images copied      : {len(list((SRC / 'images').iterdir()))}")
-    print(f"index groups/items : {sum(1 for l in index_lines if l.startswith('## '))} / {sum(1 for l in index_lines if l.startswith('- '))}")
-    print(f"page refs reported : {len(report)} residual -> {REPORT.relative_to(PROJECT)}")
-    print(f"page refs fixed    : {page_stats} (attached figure/plain are both figures or links)")
-    print(f"footnotes          : defs={fn_stats['def']} backfill={fn_stats['backfill']} "
-          f"cover=1 dropped={fn_stats['dropped_defs']}")
-    print(f"footnote badges    : attached={fn_stats['bare_badge']} note={fn_stats['note_badge']} "
-          f"sup={fn_stats['sup_badge']}")
-    hits = strike_stats["drop"] + strike_stats["replace"]
+    hits = STATS["strike"]["drop"] + STATS["strike"]["replace"]
     if hits != 4:
         raise SystemExit(f"删除线碎片定点处理命中 {hits} 处，应为 4 处 —— 源文件变了？")
-    print(f"strike debris      : drop={strike_stats['drop']} replace={strike_stats['replace']} "
-          f"markers-stripped={strike_stats['marker']}")
-    print(f"restored listings  : {restore_stats.get('total', 0)} "
-          f"{dict(sorted((k, v) for k, v in restore_stats.items() if k != 'total'))}")
-    print(f"rejoined listings  : {rejoin_stats.get('total', 0)} "
-          f"{dict(sorted((k, v) for k, v in rejoin_stats.items() if k != 'total'))}")
-    print(f"fsharp bar indent  : {indent_stats.get('total', 0)} "
-          f"{dict(sorted((k, v) for k, v in indent_stats.items() if k != 'total'))}")
+    copy_images()
+    write_summary(chapters)
+    report = write_page_report(chapters)
+    print_stats(len(lines), len(sections), chapters, index_lines, report)
     return 0
 
 

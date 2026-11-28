@@ -6,7 +6,11 @@
 from __future__ import annotations
 
 # 代码排版闸门：白名单只放"核对过 PDF、原书本来如此"的项，目前为空。
-CODE_IN_LIST_PREFIXES = ("|", "let ", "//", "type ", "match ", "[<", "{")
+# 列表项正文以这些记号开头就是代码，不管被切成了几段。
+CODE_IN_LIST_PREFIXES = (
+    "let ", "|>", "| ", "type ", "match ", "//", "and ", "if ", "else",
+    "module ", "open ", "member ", "[<", "{", "return ", "do ",
+)
 CODE_IN_LIST_WHITELIST: list[tuple[str, str]] = []
 LONG_PRE_LIMIT = 110
 LONG_PRE_WHITELIST: list[tuple[str, str]] = []
@@ -98,6 +102,26 @@ STRIKE_OPS: dict[str, list[tuple[str, str | None]]] = {
 LISTING_RESTORES: dict[str, list[dict]] = {
     'ch04.md': [
         {
+            'first': '`type` `AppleVariety =`',
+            'last': '| Bing',
+            'close_fence': True,
+            'body': """
+```fsharp
+type AppleVariety =
+  | GoldenDelicious
+  | GrannySmith
+  | Fuji
+type BananaVariety =
+  | Cavendish
+  | GrosMichel
+  | Manzano
+type CherryVariety =
+  | Montmorency
+  | Bing
+```
+""",
+        },
+        {
             'first': '- **`let`** `printQuantity aOrderQty =` **`match`** `aOrderQty` **`with`**',
             'last': '- `| KilogramQuantity kgQty -> printfn` _`"%g kg"`_ `kgQty`',
             'check': 'printfn "%g kg" kgQty',
@@ -114,6 +138,102 @@ let printQuantity aOrderQty =
         },
     ],
     'ch09.md': [
+        {
+            'first': '- **`let`** `placeOrder unvalidatedOrder = unvalidatedOrder`',
+            'last': '- `|> createEvents`',
+            'body': """
+```fsharp
+let placeOrder unvalidatedOrder =
+  unvalidatedOrder
+  |> validateOrder
+  |> priceOrder
+  |> acknowledgeOrder
+  |> createEvents
+```
+""",
+        },
+        {
+            'first': '- **`let`** `validateOrder : ValidateOrder =`',
+            'last': '- _`// but here has type int`_',
+            'body': """
+```fsharp
+let validateOrder : ValidateOrder =
+  fun checkProductCodeExists checkAddressExists unvalidatedOrder ->
+    if checkProductCodeExists 42 then
+      // compiler error ^
+      // This expression was expected to have type ProductCode
+      // but here has type int
+```
+""",
+        },
+        {
+            'first': '- **`let`** `toProductCode (checkProductCodeExists:CheckProductCodeExists) productCode = productCode`',
+            'last': '- _`// returns a bool :(`_',
+            'body': """
+```fsharp
+let toProductCode (checkProductCodeExists:CheckProductCodeExists) productCode =
+  productCode
+  |> ProductCode.create
+  |> checkProductCodeExists
+  // returns a bool :(
+```
+""",
+        },
+        {
+            'first': '- **`let`** `convertToPassthru checkProductCodeExists productCode =`',
+            'last': 'failwith "Invalid Product Code"',
+            'close_fence': True,
+            'body': """
+```fsharp
+let convertToPassthru checkProductCodeExists productCode =
+  if checkProductCodeExists productCode then
+    productCode
+  else
+    failwith "Invalid Product Code"
+```
+""",
+        },
+        {
+            'first': '- **`let`** `placeOrder : PlaceOrderWorkflow =`',
+            'last': '- `|> createEvents`',
+            'body': """
+```fsharp
+let placeOrder : PlaceOrderWorkflow =
+  fun unvalidatedOrder ->
+    unvalidatedOrder
+    |> validateOrder
+    |> priceOrder
+    |> acknowledgeOrder
+    |> createEvents
+```
+""",
+        },
+        {
+            'first': '`let` `placeOrder : PlaceOrderWorkflow =`',
+            'last': '- _`// 返回工作流函数`_',
+            'close_fence': True,
+            'body': """
+```fsharp
+let placeOrder : PlaceOrderWorkflow =
+  // set up local versions of the pipeline stages
+  // using partial application to bake in the dependencies
+  let validateOrder =
+    validateOrder checkProductCodeExists checkAddressExists
+  let priceOrder =
+    priceOrder getProductPrice
+  let acknowledgeOrder =
+    acknowledgeOrder createAcknowledgmentLetter sendAcknowledgment
+  // return the workflow function
+  fun unvalidatedOrder ->
+    // compose the pipeline from the new one-parameter functions
+    unvalidatedOrder
+    |> validateOrder
+    |> priceOrder
+    |> acknowledgeOrder
+    |> createEvents
+```
+""",
+        },
         {
             'first': '- **`let`** `toCustomerInfo (customer:UnvalidatedCustomerInfo) : CustomerInfo =`',
             'last': 'customerInfo',
@@ -264,6 +384,50 @@ let app : WebPart =
         },
     ],
     'ch10.md': [
+        {
+            'first': '- **`type`** `CheckAddressExists = UnvalidatedAddress -> Result<CheckedAddress,AddressValidationError>`',
+            'last': '| AddressNotFound of string',
+            'close_fence': True,
+            'body': """
+```fsharp
+type CheckAddressExists =
+  UnvalidatedAddress -> Result<CheckedAddress,AddressValidationError>
+and AddressValidationError =
+  | InvalidFormat of string
+  | AddressNotFound of string
+```
+""",
+        },
+        {
+            'first': '- _`// Adapted to return a PlaceOrderError`_',
+            'last': '- `|> Result.mapError PlaceOrderError.Pricing`',
+            'body': """
+```fsharp
+// Adapted to return a PlaceOrderError
+let validateOrderAdapted input =
+  input
+  |> validateOrder // the original function
+  |> Result.mapError PlaceOrderError.Validation
+// Adapted to return a PlaceOrderError
+let priceOrderAdapted input =
+  input
+  |> priceOrder // the original function
+  |> Result.mapError PlaceOrderError.Pricing
+```
+""",
+        },
+        {
+            'first': '- _`// string -> unit`_',
+            'last': 'printfn "ERROR %s" msg',
+            'close_fence': True,
+            'body': """
+```fsharp
+// string -> unit
+let logError msg =
+  printfn "ERROR %s" msg
+```
+""",
+        },
         {
             'nth': 1,
             'first': '- **`let`** `validateOrder unvalidatedOrder =`',
@@ -469,6 +633,27 @@ let readOneCustomer (productionConnection:SqlConnection) (CustomerId customerId)
     ],
     'ch13.md': [
         {
+            'first': '`type` `ShippingMethod =`',
+            'last': '- **`type`** `PricedOrderWithShippingMethod = { ShippingInfo : ShippingInfo PricedOrder : PricedOrder }`',
+            'body': """
+```fsharp
+type ShippingMethod =
+  | PostalService
+  | Fedex24
+  | Fedex48
+  | Ups48
+type ShippingInfo = {
+  ShippingMethod : ShippingMethod
+  ShippingCost : Price
+  }
+type PricedOrderWithShippingMethod = {
+  ShippingInfo : ShippingInfo
+  PricedOrder : PricedOrder
+  }
+```
+""",
+        },
+        {
             'first': '- **`let`** `(|UsLocalState|UsRemoteState|International|) address =` **`if`** `address.Country =` _`"US"`_ **`then match`** `address.State` **`with`**',
             'last': 'International',
             'close_fence': True,
@@ -555,6 +740,16 @@ let nameDtoFromDomain (name:Name) :NameDto =
         },
     ],
     'ch07.md': [
+        {
+            'first': '- **`type`** `GetProductPrice = ProductCode -> Price`',
+            'last': '',
+            'single': True,
+            'body': """
+```fsharp
+type GetProductPrice = ProductCode -> Price
+```
+""",
+        },
         {
             'first': 'let addItem cart item =',
             'last': '// ignore cart',

@@ -238,7 +238,7 @@ def _find_listing_span(lines: list[str], rule: dict) -> tuple[int, int]:
     hits = [i for i, ln in enumerate(lines) if ln.strip() == first]
     nth = rule.get("nth", 0)  # 同一行清单在章内出现多次时，指定取第几处（1-based 参数）
     if len(hits) <= nth:
-        raise SystemExit(f"[restore] {rule['file']}: 找不到清单起点（第 {nth + 1} 次出现）：{first}")
+        raise SystemExit(f"[restore] {rule.get('file', '?')}: 找不到清单起点（第 {nth + 1} 次出现）：{first}")
     start = hits[nth]
     if rule.get("single"):
         return start, start
@@ -248,7 +248,7 @@ def _find_listing_span(lines: list[str], rule: dict) -> tuple[int, int]:
             end = j
             break
     if end is None:
-        raise SystemExit(f"[restore] {rule['file']}: 找不到清单终点：{rule['last']}")
+        raise SystemExit(f"[restore] {rule.get('file', '?')}: 找不到清单终点：{rule['last']}")
     if rule.get("close_fence"):
         k = end + 1
         while k < len(lines) and lines[k].strip() != "```":

@@ -231,21 +231,22 @@ def check_code_layout() -> None:
             thin.append(f"{md.name}:{hit['a_close'] + 1} 夹层={hit['gap']}")
     check(not thin, "没有被切断的代码清单（薄夹层断块 0 处）", "; ".join(thin[:4]))
 
-    # 渲染结果里不许"代码被排成列表项"：<li> 内 >=3 个 <code> 且纯文本以代码符号开头。
+    # 渲染结果里不许"代码被排成列表项"：判据是列表项正文是不是代码，
+    # 与它被切成几段无关。整张列表里有两项以上以代码记号开头时，整张都算代码。
     code_in_list: list[str] = []
     for page in sorted(BOOK.glob("*.html")):
         if page.name == "print.html":
             continue
-        for li in re.findall(r"<li>(.*?)</li>", read_html(page.name), re.S):
-            if li.count("<code") < 3:
-                continue
-            text = unescape_html(re.sub(r"<[^>]+>", "", li)).strip()
-            if not text.startswith(CODE_IN_LIST_PREFIXES):
-                continue
-            if any(page.name == f and text.startswith(p) for f, p in CODE_IN_LIST_WHITELIST):
-                continue
-            code_in_list.append(f"{page.name}: {text[:48]}")
-    check(not code_in_list, "渲染结果里没有把代码排成列表项的地方（<li> 内 ≥3 段代码 0 处）",
+        for ul in re.findall(r"<ul>(.*?)</ul>", read_html(page.name), re.S):
+            items = [re.sub(r"\s+", " ", unescape_html(re.sub(r"<[^>]+>", "", li))).strip()
+                     for li in re.findall(r"<li>(.*?)</li>", ul, re.S)]
+            coded = [t for t in items if t.startswith(CODE_IN_LIST_PREFIXES)]
+            flagged = (items if len(coded) > 1 else coded)
+            for text in flagged:
+                if any(page.name == f and text.startswith(p) for f, p in CODE_IN_LIST_WHITELIST):
+                    continue
+                code_in_list.append(f"{page.name}: {text[:48]}")
+    check(not code_in_list, "渲染结果里没有把代码排成列表项的地方（列表项以代码记号开头 0 处）",
           "; ".join(code_in_list[:3]))
 
     # 被 PDF 分页拍平的清单会留下一条几百字符的单行。

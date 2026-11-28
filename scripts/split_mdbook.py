@@ -639,6 +639,153 @@ let priceOrder input = result {
   }
 """,
     ),
+    # PDF p116：`| Ok uQty ->` 分支的 3 条语句被压成一行。
+    dict(
+        file="ch06.md",
+        single=True,
+        first='printfn "Success. Value is %A" uQty let innerValue = UnitQuantity.value uQty printfn "innerValue is %i" innerValue',
+        close_fence=False,
+        check='printfn "innerValue is %i" innerValue',
+        body="""
+  printfn "Success. Value is %A" uQty
+  let innerValue = UnitQuantity.value uQty
+  printfn "innerValue is %i" innerValue
+""",
+    ),
+    # PDF p136：addItem 的分支、注释和表达式被拍平成两三行。
+    dict(
+        file="ch07.md",
+        first="let addItem cart item =",
+        last="// ignore cart",
+        close_fence=False,
+        check="ActiveCart {UnpaidItems = item :: existingItems}",
+        body="""
+let addItem cart item =
+  match cart with
+  | EmptyCart ->
+    // create a new active cart with one item
+    ActiveCart {UnpaidItems=[item]}
+  | ActiveCart {UnpaidItems=existingItems} ->
+    // create a new ActiveCart with the item added
+    ActiveCart {UnpaidItems = item :: existingItems}
+  | PaidCart _ ->
+    // ignore
+    cart
+""",
+    ),
+    # PDF p137：makePayment 的 ActiveCart 分支同样被拍平。
+    dict(
+        file="ch07.md",
+        first="let makePayment cart payment =",
+        last="| PaidCart _ -> // ignore cart",
+        close_fence=False,
+        check="PaidCart {PaidItems = existingItems; Payment=payment}",
+        body="""
+let makePayment cart payment =
+  match cart with
+  | EmptyCart ->
+    // ignore
+    cart
+  | ActiveCart {UnpaidItems=existingItems} ->
+    // create a new PaidCart with the payment
+    PaidCart {PaidItems = existingItems; Payment=payment}
+  | PaidCart _ ->
+    // ignore
+    cart
+""",
+    ),
+    # PDF p144（印刷页 130）：依赖/输入/输出那一串箭头被拍成一行。
+    dict(
+        file="ch09.md",
+        first="type CheckAddressExists =",
+        last="CheckProductCodeExists // dependency -> CheckAddressExists // AsyncResult dependency -> UnvalidatedOrder // input -> AsyncResult<ValidatedOrder,ValidationError list > // output",
+        close_fence=False,
+        check="-> AsyncResult<ValidatedOrder,ValidationError list>  // output",
+        body="""
+type CheckAddressExists =
+  UnvalidatedAddress -> AsyncResult<CheckedAddress,AddressValidationError>
+type ValidateOrder =
+  CheckProductCodeExists    // dependency
+  -> CheckAddressExists     // AsyncResult dependency
+  -> UnvalidatedOrder       // input
+  -> AsyncResult<ValidatedOrder,ValidationError list>  // output
+""",
+    ),
+    # PDF p195（印刷页 181）：`UnvalidatedAddress -> CheckedAddress` 丢了缩进。
+    dict(
+        file="ch09.md",
+        single=True,
+        first="UnvalidatedAddress -> CheckedAddress",
+        close_fence=False,
+        check="  UnvalidatedAddress -> CheckedAddress",
+        body="""
+  UnvalidatedAddress -> CheckedAddress
+""",
+    ),
+    # PDF p195（印刷页 181）：去掉 AsyncResult 之后的 ValidateOrder 箭头也压成了一行。
+    dict(
+        file="ch09.md",
+        single=True,
+        first="CheckProductCodeExists // dependency -> CheckAddressExists // dependency -> UnvalidatedOrder // input -> ValidatedOrder // output",
+        close_fence=False,
+        check="-> ValidatedOrder        // output",
+        body="""
+  CheckProductCodeExists    // dependency
+  -> CheckAddressExists     // dependency
+  -> UnvalidatedOrder       // input
+  -> ValidatedOrder         // output
+""",
+    ),
+    # PDF p189–190（印刷页 175–176）：组合根清单被页面切断，前半段还压成了两行；
+    # 中间夹着一条脚注定义（[^1]: suave.io），复原时仍放回围栏之后。
+    dict(
+        file="ch09.md",
+        first="let app : WebPart =",
+        last="// set up the routing",
+        close_fence=False,
+        extend_to_fence=True,
+        check=">=> postEvents       // post the events onto queues",
+        body="""
+```fsharp
+let app : WebPart =
+  // set up the services used by the workflow
+  let checkProductExists = ...
+  let checkAddressExists = ...
+  let getProductPrice = ...
+  let createOrderAcknowledgmentLetter = ...
+  let sendOrderAcknowledgment = ...
+  let toHttpResponse = ...
+  // set up the "placeOrder" workflow
+  // by partially applying the services to it
+  let placeOrder =
+    placeOrder
+      checkProductExists
+      checkAddressExists
+      getProductPrice
+      createOrderAcknowledgmentLetter
+      sendOrderAcknowledgment
+  // set up the other workflows
+  let changeOrder = ...
+  let cancelOrder = ...
+  // set up the routing
+  choose
+    [ POST >=> choose
+      [ path "/placeOrder"
+          >=> deserializeOrder // convert JSON to UnvalidatedOrder
+          >=> placeOrder       // do the workflow
+          >=> postEvents       // post the events onto queues
+          >=> toHttpResponse   // return 200/400/etc based on the output
+        path "/changeOrder"
+          >=> ...
+        path "/cancelOrder"
+          >=> ...
+      ]
+    ]
+```
+
+[^1]: <https://suave.io/>
+""",
+    ),
 ]
 
 
@@ -667,6 +814,19 @@ def _find_listing_span(lines: list[str], rule: dict) -> tuple[int, int]:
         if k >= len(lines):
             raise SystemExit(f"[restore] {rule['file']}: 清单缺少收尾围栏")
         end = k
+    if rule.get("extend_to_fence"):
+        k = start
+        while k >= 0 and not lines[k].strip().startswith("```"):
+            k -= 1
+        if k < 0:
+            raise SystemExit(f"[restore] {rule['file']}: 清单前没有开围栏")
+        start = k
+        m = end + 1
+        while m < len(lines) and not lines[m].strip().startswith("```"):
+            m += 1
+        if m >= len(lines):
+            raise SystemExit(f"[restore] {rule['file']}: 清单后没有收围栏")
+        end = m
     return start, end
 
 

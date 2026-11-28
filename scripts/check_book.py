@@ -298,6 +298,29 @@ def main() -> int:
     check(not code_in_list, "渲染结果里没有把代码排成列表项的地方（<li> 内 ≥3 段代码 0 处）",
           "; ".join(code_in_list[:3]))
 
+
+    # 23) 代码块里不允许出现超长行：被 PDF 分页拍平的清单会留下一条几百字符的单行。
+    #     阈值 110；白名单只放"核对 PDF 后确认原书本来就是一行"的项（目前为空）。
+    LONG_PRE_LIMIT = 110
+    LONG_PRE_WHITELIST: list[tuple[str, str]] = []
+
+    long_pre: list[str] = []
+    for html_path in sorted(BOOK.glob("*.html")):
+        if html_path.name == "print.html":
+            continue
+        h = html_path.read_text(encoding="utf-8")
+        for pre in re.findall(r"<pre><code[^>]*>(.*?)</code></pre>", h, re.S):
+            text = unescape_html(re.sub(r"<[^>]+>", "", pre))
+            for line in text.split("\n"):
+                if len(line) <= LONG_PRE_LIMIT:
+                    continue
+                if any(html_path.name == f and line.startswith(prefix)
+                       for f, prefix in LONG_PRE_WHITELIST):
+                    continue
+                long_pre.append(f"{html_path.name}: len={len(line)} {line[:40]}")
+    check(not long_pre, "代码块里没有超长行（<pre> 内单行 >110 字符 0 处）",
+          "; ".join(long_pre[:3]))
+
     print()
     if fails:
         print(f"{len(fails)} 项未通过")

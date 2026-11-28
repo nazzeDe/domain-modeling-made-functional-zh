@@ -2,6 +2,8 @@
 
 Scott Wlaschin《Domain Modeling Made Functional》的中文翻译，用 [mdBook](https://rust-lang.github.io/mdBook/) 发布的静态站点。
 
+译文由 AI 模型 **gpt-sol6.2** 生成。
+
 在线阅读：<https://nazzede.github.io/domain-modeling-made-functional-zh/>
 
 ## 构建
